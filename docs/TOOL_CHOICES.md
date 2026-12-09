@@ -1,0 +1,35 @@
+# Tool choices
+
+Every tool is free and runs in a sandbox. No real money moves.
+
+## Payments: Monnify (sandbox)
+- **Does:** permanent virtual accounts for salary, bank transfers out, account-name lookup, signed webhooks.
+- **Why:** the PaySplit flow needs transfers to beneficiaries. Paystack was tried first and its test API refused them with "cannot initiate third party payouts as a starter business", which needs a registered business. Monnify's sandbox opens with just an email and, in a real check, accepted a transfer request and a login.
+- **Fit:** a permanent account needs a BVN or NIN, which matches PaySplit creating salary accounts only after KYC is approved.
+- **Refused:**
+  - Paystack: blocked as above.
+  - Flutterwave: transfer calls only work from whitelisted static IPs, awkward on free hosting; kept as backup.
+- **Known gaps:**
+  - Transfers return PENDING_AUTHORIZATION because OTP is on. Support must switch it off before the demo.
+  - The Monnify bank simulator page did not load, so a simulated pay-in is not yet proven.
+- **Cost:** free sandbox.
+
+## KYC: Bytid (sandbox)
+- **Does:** BVN and NIN lookup, face match, liveness, one REST API.
+- **Why:** its sandbox is free and open from sign-up. Prembly needed business email and details, and Dojah did not respond.
+- **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
+- **Port:** hidden behind `VerificationProvider`, so the vendor can change without touching core code.
+- **Cost:** free sandbox.
+
+## Database: PostgreSQL on Neon
+- Money needs transactions and a balance trigger. Free tier.
+
+## Email: Resend
+- Free tier. Without a verified domain it only sends to the account owner's address, enough for testing.
+- **Proven:** a test email sent from `onboarding@resend.dev` reached the owner's inbox (2026-12-09).
+- **Known gap:** until a domain is verified, emails to other users are refused. For the demo, register test users with the owner's address, or verify a domain.
+- **Why Resend:** simple HTTP API, no SDK needed from Go, free for 3,000 emails a month.
+- **Refused:** Cloudflare email (free plan only reaches verified addresses).
+
+## Hosting: Render (at shipping time)
+- Free tier. It sleeps when idle, which pauses the reconcile loop.
