@@ -86,3 +86,25 @@
 - **Why:** a fresh, isolated database on every run proves the migrations work from scratch, and a missing database in CI cannot hide as a silent skip. Real Postgres is needed because the balance trigger and unique constraints are the thing under test.
 - **Refused:** mocking the database for ledger tests; pointing CI at the shared Neon database (rows in an insert-only ledger can never be cleaned up); Docker for local development (deferred, see decision 5).
 - **Requirement:** MASTER_PLAN §1 Local/CI; project rule 5 (mandatory Go testing).
+
+## ADR-004: Credits, executions and lines are separate tables with database-enforced uniqueness
+- **Decision:** `salary_credits` has `UNIQUE (provider, provider_reference)`. `split_executions` has `UNIQUE (salary_credit_id)`. `execution_lines` has `UNIQUE (idempotency_key)` and `UNIQUE (execution_id, rule_id)`. Credits are insert-only; executions and lines can never be deleted, and their identity and amount columns (`requested_kobo`, `available_kobo`, key, destination) cannot be edited. A line that is not skipped must satisfy `0 < requested_kobo <= available_kobo` (all-or-nothing). Every line stores `requested_kobo` and `available_kobo`, so `Skipped — Insufficient Funds` can report both. The line key is `split:<credit id>:<rule id>` (`split.LineIdempotencyKey`), so a retry or replay computes the same key.
+- **Why:** a replayed webhook, a double click on Run Now or a second worker must collide in the database, not in a check-then-insert that can race. History is audit evidence (PRD FR-27), so it is never rewritten.
+- **Refused:** checking for duplicates in Go before inserting; a random UUID as the line key (a retry would get a new key and pay twice); a stored `allocated`/`remainder` total on the execution (derivable from lines, so it could drift).
+- **Requirement:** MASTER_PLAN §2 Execution & safety (unique provider reference per credit, unique execution per credit, deterministic idempotency key per line).
+- **Extends:** decision 3 (unique journal reference).
+- **Open:** the key is 79 characters. Check Monnify's transfer-reference rules in Phase 5 before it is sent as the provider reference.
+
+## ADR-005: Status machine with final states, enforced in Go and in the database
+- **Decision:** execution statuses are `pending`, `successful`, `partially_completed`, `failed`. Line statuses are `pending`, `successful`, `failed`, `skipped_insufficient_funds`. Stored in snake_case, matching `allocation`; display labels such as "Partially Completed" belong to the API layer. `split.CanTransition` and `split.CanTransitionLine` allow only `pending -> final`; a replay of the same status is a no-op; a final status never changes (`ErrFinalState`). A pending line can only end as `successful` or `failed`. `skipped_insufficient_funds` is decided when the line is created. `split.DeriveStatus` gives the execution status from its lines (any pending line means `pending`). A `BEFORE UPDATE` trigger enforces the same rules for raw SQL, and a test compares the two for every pair of statuses. Update queries are compare-and-set (`WHERE status = 'pending'`): the first final answer wins, and a late or duplicate answer changes nothing.
+- **Why:** webhooks and polling arrive duplicated, late and out of order. Pending is not success, and a final state is never reopened.
+- **Refused:** a status-update query without the `pending` guard (a late "failed" could overwrite "successful"); a free-form status column with no transition rules.
+- **Requirement:** MASTER_PLAN §2 Split engine status and Execution & safety (final states never regress).
+- **Consequence for Phase 5:** because `failed` is final, a retry keeps the line `pending` and is recorded as an attempt. A line becomes `failed` only after the provider confirms the transfer failed or reconciliation proves it. A failed transfer's money returns to salary through a reversing journal.
+- **Open:** a salary with no rules derives `successful`, as `allocation.Execute` does today. PRD behaviour is still to be confirmed (MASTER_PLAN §5).
+
+## ADR-006: The expected salary date is display only
+- **Decision:** `split.NextExpectedDate(day, now)` returns the salary day in the current month, or the next month once it has passed. Today still counts. A day the month lacks is clamped to the last day (31 in February is 28 or 29). It reads the date in `now`'s own time zone, ignores the time of day and returns midnight, so callers pass `now` in `Africa/Lagos`. A day outside 1 to 31 is `ErrInvalidDay`.
+- **Why:** execution is triggered only by a confirmed credit, never by a date. The date is for the dashboard and the "upcoming salary" email.
+- **Refused:** firing a split on the date; silently accepting day 0 or 32.
+- **Requirement:** MASTER_PLAN §2 Execution & safety (expected salary day, clamp to month end, display only).
