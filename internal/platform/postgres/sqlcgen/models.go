@@ -8,6 +8,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type ExecutionLine struct {
+	ID              string
+	ExecutionID     string
+	RuleID          string
+	DestinationType string
+	DestinationID   string
+	Priority        int16
+	RequestedKobo   int64
+	AvailableKobo   int64
+	Status          string
+	IdempotencyKey  string
+	CreatedAt       pgtype.Timestamptz
+	CompletedAt     pgtype.Timestamptz
+}
+
 type Journal struct {
 	ID        string
 	Reference string
@@ -31,4 +46,23 @@ type Posting struct {
 	AmountKobo int64
 	Currency   string
 	CreatedAt  pgtype.Timestamptz
+}
+
+type SalaryCredit struct {
+	ID                string
+	UserID            string
+	Provider          string
+	ProviderReference string
+	AmountKobo        int64
+	SettledAt         pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+}
+
+type SplitExecution struct {
+	ID             string
+	SalaryCreditID string
+	Source         string
+	Status         string
+	CreatedAt      pgtype.Timestamptz
+	CompletedAt    pgtype.Timestamptz
 }
