@@ -1,0 +1,41 @@
+# Render Blueprint: one web service runs the API, the transfer worker, the
+# email worker and the reconciliation sweep. Secrets are never in this file:
+# every `sync: false` value is typed into the Render dashboard.
+services:
+  - type: web
+    name: paysplit-api
+    runtime: go
+    plan: free
+    # Build, then bring the database up to date. If a migration fails the build
+    # fails and the previous version keeps serving.
+    buildCommand: >-
+      go build -tags netgo -ldflags '-s -w' -o bin/api ./cmd/api &&
+      go run github.com/pressly/goose/v3/cmd/goose@v3.30.2 -dir db/migrations postgres "$DATABASE_URL" up
+    startCommand: ./bin/api
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Neon: the DIRECT connection string of the production database (not the
+      # one used by tests, and not the "-pooler" host).
+      - key: DATABASE_URL
+        sync: false
+      # openssl rand -base64 32 ; losing it makes stored account numbers unreadable.
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: MONNIFY_BASE_URL
+        value: https://sandbox.monnify.com
+      - key: MONNIFY_API_KEY
+        sync: false
+      - key: MONNIFY_SECRET_KEY
+        sync: false
+      - key: MONNIFY_CONTRACT_CODE
+        sync: false
+      - key: MONNIFY_SOURCE_ACCOUNT
+        sync: false
+      # Email: set all three or none.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
