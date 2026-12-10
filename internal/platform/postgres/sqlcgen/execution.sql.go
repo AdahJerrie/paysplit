@@ -71,6 +71,32 @@ func (q *Queries) GetExecutionLineByIdempotencyKey(ctx context.Context, idempote
 	return i, err
 }
 
+const getExecutionLineByTransferReference = `-- name: GetExecutionLineByTransferReference :one
+SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at FROM execution_lines WHERE transfer_reference(idempotency_key) = $1
+`
+
+// transfer_reference() is the same function as split.TransferReference and is
+// backed by a unique index.
+func (q *Queries) GetExecutionLineByTransferReference(ctx context.Context, transferReference string) (ExecutionLine, error) {
+	row := q.db.QueryRow(ctx, getExecutionLineByTransferReference, transferReference)
+	var i ExecutionLine
+	err := row.Scan(
+		&i.ID,
+		&i.ExecutionID,
+		&i.RuleID,
+		&i.DestinationType,
+		&i.DestinationID,
+		&i.Priority,
+		&i.RequestedKobo,
+		&i.AvailableKobo,
+		&i.Status,
+		&i.IdempotencyKey,
+		&i.CreatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
 const getSalaryCredit = `-- name: GetSalaryCredit :one
 SELECT id, user_id, provider, provider_reference, amount_kobo, settled_at, created_at FROM salary_credits WHERE id = $1
 `
@@ -237,6 +263,68 @@ func (q *Queries) InsertSalaryCredit(ctx context.Context, arg InsertSalaryCredit
 	return i, err
 }
 
+const insertSalaryCreditIfNew = `-- name: InsertSalaryCreditIfNew :one
+INSERT INTO salary_credits (user_id, provider, provider_reference, amount_kobo, settled_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT ON CONSTRAINT salary_credits_provider_reference_key DO NOTHING
+RETURNING id, user_id, provider, provider_reference, amount_kobo, settled_at, created_at
+`
+
+type InsertSalaryCreditIfNewParams struct {
+	UserID            string
+	Provider          string
+	ProviderReference string
+	AmountKobo        int64
+	SettledAt         pgtype.Timestamptz
+}
+
+// No row back (pgx.ErrNoRows) means the provider reference was already
+// credited. Unlike InsertSalaryCredit this does not abort the transaction.
+func (q *Queries) InsertSalaryCreditIfNew(ctx context.Context, arg InsertSalaryCreditIfNewParams) (SalaryCredit, error) {
+	row := q.db.QueryRow(ctx, insertSalaryCreditIfNew,
+		arg.UserID,
+		arg.Provider,
+		arg.ProviderReference,
+		arg.AmountKobo,
+		arg.SettledAt,
+	)
+	var i SalaryCredit
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Provider,
+		&i.ProviderReference,
+		&i.AmountKobo,
+		&i.SettledAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const listExecutionLineStatuses = `-- name: ListExecutionLineStatuses :many
+SELECT status FROM execution_lines WHERE execution_id = $1
+`
+
+func (q *Queries) ListExecutionLineStatuses(ctx context.Context, executionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listExecutionLineStatuses, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return nil, err
+		}
+		items = append(items, status)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExecutionLines = `-- name: ListExecutionLines :many
 SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at FROM execution_lines
  WHERE execution_id = $1
@@ -274,6 +362,26 @@ func (q *Queries) ListExecutionLines(ctx context.Context, executionID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockExecution = `-- name: LockExecution :one
+SELECT id, salary_credit_id, source, status, created_at, completed_at FROM split_executions WHERE id = $1 FOR UPDATE
+`
+
+// Serialises the settlement of one execution's lines: the second settler waits
+// here, then sees the first one's result when it re-reads the line.
+func (q *Queries) LockExecution(ctx context.Context, id string) (SplitExecution, error) {
+	row := q.db.QueryRow(ctx, lockExecution, id)
+	var i SplitExecution
+	err := row.Scan(
+		&i.ID,
+		&i.SalaryCreditID,
+		&i.Source,
+		&i.Status,
+		&i.CreatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
 }
 
 const updateExecutionLineStatus = `-- name: UpdateExecutionLineStatus :one

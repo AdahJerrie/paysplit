@@ -53,3 +53,24 @@ UPDATE execution_lines
    SET status = $2, completed_at = $3
  WHERE id = $1 AND status = 'pending'
 RETURNING *;
+
+-- name: LockExecution :one
+-- Serialises the settlement of one execution's lines: the second settler waits
+-- here, then sees the first one's result when it re-reads the line.
+SELECT * FROM split_executions WHERE id = $1 FOR UPDATE;
+
+-- name: GetExecutionLineByTransferReference :one
+-- transfer_reference() is the same function as split.TransferReference and is
+-- backed by a unique index.
+SELECT * FROM execution_lines WHERE transfer_reference(idempotency_key) = $1;
+
+-- name: ListExecutionLineStatuses :many
+SELECT status FROM execution_lines WHERE execution_id = $1;
+
+-- name: InsertSalaryCreditIfNew :one
+-- No row back (pgx.ErrNoRows) means the provider reference was already
+-- credited. Unlike InsertSalaryCredit this does not abort the transaction.
+INSERT INTO salary_credits (user_id, provider, provider_reference, amount_kobo, settled_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT ON CONSTRAINT salary_credits_provider_reference_key DO NOTHING
+RETURNING *;

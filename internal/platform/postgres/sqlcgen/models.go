@@ -23,6 +23,17 @@ type ExecutionLine struct {
 	CompletedAt     pgtype.Timestamptz
 }
 
+type InAppNotification struct {
+	ID        string
+	UserID    string
+	Kind      string
+	Title     string
+	Body      string
+	Metadata  []byte
+	ReadAt    pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
 type Journal struct {
 	ID        string
 	Reference string
@@ -36,6 +47,19 @@ type LedgerAccount struct {
 	Kind      string
 	Normal    string
 	CreatedAt pgtype.Timestamptz
+}
+
+type OutboxMessage struct {
+	ID             string
+	Topic          string
+	IdempotencyKey string
+	Payload        []byte
+	Status         string
+	Attempts       int32
+	NextAttemptAt  pgtype.Timestamptz
+	LastError      string
+	CreatedAt      pgtype.Timestamptz
+	CompletedAt    pgtype.Timestamptz
 }
 
 type Posting struct {
@@ -65,4 +89,16 @@ type SplitExecution struct {
 	Status         string
 	CreatedAt      pgtype.Timestamptz
 	CompletedAt    pgtype.Timestamptz
+}
+
+type WebhookInbox struct {
+	ID           string
+	Provider     string
+	EventID      string
+	EventType    string
+	Payload      []byte
+	Status       string
+	ErrorMessage string
+	ReceivedAt   pgtype.Timestamptz
+	ProcessedAt  pgtype.Timestamptz
 }
