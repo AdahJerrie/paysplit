@@ -290,3 +290,16 @@
 - **Requirement:** MASTER_PLAN Phase 8 (Resend adapter; templates verify_email, reset_password, password_changed, transfer_reversed); PRD FR-26.
 - **Assumptions to confirm:** the sender domain is verified in Resend (until it is, only the test sender works and mail goes only to your own address); the raw verification or reset token sits in the outbox row until that row is cleared. It is single-use, hashed in `user_tokens`, and expires after 24 hours (verification) or 1 hour (reset).
 - **Not built yet:** clearing finished outbox rows, HTML templates, unsubscribe and preference settings, bounce handling, and emails for KYC results.
+
+## ADR-019: Deploy as one native-Go Render service with Neon; migrations run in the build
+- **Decision:**
+  1. **One Render web service, native Go runtime, free plan**, defined in `render.yaml`. It runs the API, the transfer worker, the email worker and the reconciliation sweep in one process (ADR-016). No Docker for now (the owner deferred it on 2026-12-08).
+  2. **Migrations run in the build command**, after the binary compiles: `goose up` against `DATABASE_URL`. If a migration fails the build fails and the previous version keeps serving.
+  3. **Production has its own Neon database**, separate from the test database, because the integration tests truncate tables. `DATABASE_URL` is the direct (non-pooled) connection string, so the migration tool and prepared statements behave.
+  4. **Secrets live only in the Render dashboard** (`sync: false` in the blueprint). The blueprint holds names and the one non-secret value (the Monnify sandbox URL). `.env` stays git-ignored; `.env.example` lists every variable the code reads.
+  5. **Health check** is `GET /health`, which checks the database, so a service that cannot reach its database is reported unhealthy.
+- **Why:** the demo needs a live URL (MASTER_PLAN "Done when") with the least moving parts. One process means one thing to deploy and one place to read logs. Putting migrations in the build makes "deployed code" and "database shape" move together without a separate release step, which the free plan does not offer (pre-deploy commands are not free).
+- **Refused:** Docker (deferred); a separate worker service (extra cost and a second thing to configure); running migrations when the server starts (two instances could race, and a failure would crash-loop a serving app); reusing the test database for production (a test run would erase real data).
+- **Requirement:** MASTER_PLAN Phase 9 "Render + Neon deploy"; PRD §15 live URL.
+- **Assumptions to confirm:** Render's native Go runtime follows the newest stable Go, so `go 1.25.0` in `go.mod` builds there; the free plan's cold start (about a minute) is acceptable for the demo; Neon's direct endpoint accepts connections from Render.
+- **Not built yet:** automatic clearing of finished outbox rows, a keep-alive for the free plan (an external uptime monitor on `/health` is the suggested fix), CORS for a separate web origin, structured request logging, and database backups beyond what Neon's free tier gives.
