@@ -65,6 +65,15 @@ type Rules interface {
 	ActiveRules(ctx context.Context, userID string) ([]allocation.Rule, error)
 }
 
+// Eligibility says whether a user may have money moved out for them. When it
+// is set and says no, a pay-in is still recorded (the money has arrived and
+// must be on the books) but nothing is split or sent: FR-06, saved
+// configurations do not execute while verification is missing. kyc.Tracker
+// implements it.
+type Eligibility interface {
+	CanDisburse(ctx context.Context, userID string) (bool, error)
+}
+
 // Result says what Handle did, for logs and tests.
 type Result struct {
 	Duplicate   bool
@@ -81,10 +90,18 @@ type Service struct {
 	rules  Rules
 	split  *split.Service
 	clock  split.Clock
+	elig   Eligibility
 }
 
 func NewService(p Parser, st Store, r Rules, s *split.Service, c split.Clock) *Service {
 	return &Service{parser: p, store: st, rules: r, split: s, clock: c}
+}
+
+// WithEligibility makes automatic splits wait for KYC approval. Without it,
+// every credit is split (tests and tools that have no KYC).
+func (s *Service) WithEligibility(e Eligibility) *Service {
+	s.elig = e
+	return s
 }
 
 // Handle verifies, records and acts on one webhook body.
@@ -181,6 +198,21 @@ func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, res *Result) error
 	if err := enqueueEmail(ctx, tx, "salary_received", "email:salary_received:"+creditID, userID,
 		map[string]any{"credit_id": creditID, "amount_kobo": int64(ev.Amount)}); err != nil {
 		return err
+	}
+
+	// Eligibility is asked inside the transaction and fails closed: if the
+	// status cannot be read the whole event rolls back and the provider's
+	// retry decides again, rather than splitting for a user who may not be
+	// approved.
+	if s.elig != nil {
+		ok, err := s.elig.CanDisburse(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("check eligibility: %w", err)
+		}
+		if !ok {
+			return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxProcessed,
+				"identity verification not approved; credit left unallocated", now)
+		}
 	}
 
 	rules, err := s.rules.ActiveRules(ctx, userID)

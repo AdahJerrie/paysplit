@@ -34,6 +34,17 @@ func (r rulesFake) ActiveRules(context.Context, string) ([]allocation.Rule, erro
 	return r.rules, nil
 }
 
+type eligFake struct {
+	ok    bool
+	err   error
+	calls int
+}
+
+func (e *eligFake) CanDisburse(context.Context, string) (bool, error) {
+	e.calls++
+	return e.ok, e.err
+}
+
 type env struct {
 	db  *memstore.DB
 	svc *webhook.Service
@@ -513,5 +524,75 @@ func TestReversalOfAFailedTransferIsRefused(t *testing.T) {
 	}
 	if e.db.Balance("salary-1") != 400_000*naira {
 		t.Fatalf("salary %d", e.db.Balance("salary-1"))
+	}
+}
+
+func TestPayInForAnUnapprovedUserIsRecordedButNotSplit(t *testing.T) {
+	e := newEnv(t, rules())
+	elig := &eligFake{ok: false}
+	e.svc.WithEligibility(elig)
+	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CreditID == "" || res.ExecutionID != "" {
+		t.Fatalf("a credit and no execution expected: %+v", res)
+	}
+	// The money is on the books and untouched: pay-in journal only.
+	if n := len(e.db.Journals); n != 1 {
+		t.Fatalf("%d journals, want only the pay-in", n)
+	}
+	if got := e.db.Balance("salary-1"); got != 600_000*naira {
+		t.Fatalf("salary %d", got)
+	}
+	if len(e.db.Executions) != 0 || len(e.db.Lines) != 0 {
+		t.Fatal("nothing may be split or sent for an unapproved user")
+	}
+	for _, m := range e.db.Outbox {
+		if m.Topic == split.TopicTransfer {
+			t.Fatal("a transfer was queued for an unapproved user")
+		}
+	}
+	found := false
+	for _, row := range e.db.Inbox {
+		found = found || (row.Status == webhook.InboxProcessed && strings.Contains(row.Note, "not approved"))
+	}
+	if !found {
+		t.Fatal("the inbox note must say why")
+	}
+	// A replay still changes nothing, and the credit stays available for a
+	// later manual run: no execution was burned.
+	if r, err := e.send(payIn("MNFY|1", "600000.00")); err != nil || !r.Duplicate {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if len(e.db.Executions) != 0 {
+		t.Fatal("replay created an execution")
+	}
+}
+
+func TestPayInForAnApprovedUserIsSplit(t *testing.T) {
+	e := newEnv(t, rules())
+	e.svc.WithEligibility(&eligFake{ok: true})
+	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	if err != nil || res.ExecutionID == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestUnreadableEligibilityRollsBackSoTheRetryDecidesAgain(t *testing.T) {
+	e := newEnv(t, rules())
+	elig := &eligFake{err: errors.New("db down")}
+	e.svc.WithEligibility(elig)
+	if _, err := e.send(payIn("MNFY|1", "600000.00")); err == nil {
+		t.Fatal("an unreadable status must fail the event, not split it")
+	}
+	if len(e.db.Credits) != 0 || len(e.db.Journals) != 0 || len(e.db.Executions) != 0 {
+		t.Fatal("a failed event must leave nothing behind")
+	}
+	// The provider retries; the status is readable now and approved.
+	elig.err, elig.ok = nil, true
+	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	if err != nil || res.ExecutionID == "" {
+		t.Fatalf("%+v %v", res, err)
 	}
 }
