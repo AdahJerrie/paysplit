@@ -93,6 +93,7 @@
 - **Refused:** checking for duplicates in Go before inserting; a random UUID as the line key (a retry would get a new key and pay twice); a stored `allocated`/`remainder` total on the execution (derivable from lines, so it could drift).
 - **Requirement:** MASTER_PLAN §2 Execution & safety (unique provider reference per credit, unique execution per credit, deterministic idempotency key per line).
 - **Extends:** decision 3 (unique journal reference).
+- **Deferred:** `salary_credits.user_id`, `execution_lines.rule_id` and `execution_lines.destination_id` have no foreign keys yet, because `users`, `split_rules`, wallets and beneficiaries are built in Phases 7 and 8 (the same choice as `ledger_accounts.user_id`). Add the `ALTER TABLE ... ADD CONSTRAINT` in the migration that creates each table, after checking existing rows. Until then the service checks that a wallet destination is the user's own ledger wallet account.
 - **Open:** the key is 79 characters. Check Monnify's transfer-reference rules in Phase 5 before it is sent as the provider reference.
 
 ## ADR-005: Status machine with final states, enforced in Go and in the database
@@ -108,3 +109,10 @@
 - **Why:** execution is triggered only by a confirmed credit, never by a date. The date is for the dashboard and the "upcoming salary" email.
 - **Refused:** firing a split on the date; silently accepting day 0 or 32.
 - **Requirement:** MASTER_PLAN §2 Execution & safety (expected salary day, clamp to month end, display only).
+
+## ADR-007: One service turns a credit into one execution, in one transaction
+- **Decision:** `split.Service.Execute(creditID, rules, trigger)` runs `allocation.Execute`, then in a single `Store.InTx` writes the execution first, then each line and its journal. A wallet line posts salary -> wallet and is `successful` at once. A beneficiary line posts salary -> in-flight (`payout_started`) and stays `pending` until the provider answers (Phase 5); no provider call is made here. A skipped line posts nothing and keeps `requested_kobo` and `available_kobo`. The execution status is `DeriveStatus` of its lines and takes its completion time from the injected clock. Journal references are `<line idempotency key>:<event>`, so a replay collides there too. `split` defines the `Store` and `Tx` interfaces; `platform/postgres.SplitStore` implements them with one `RunInTx`.
+- **Why:** if the execution, lines and journals did not commit together, a crash could leave money moved with no record, or a record with no money moved. Writing the execution first means a second attempt on the same credit fails on `split_executions_salary_credit_key` before it posts anything, and the loser returns `ErrAlreadyExecuted` with nothing written. Tested with 8 concurrent attempts, a forced failure part-way through, and books that must add back to the credit.
+- **Refused:** SQL or `pgx` inside `internal/split` (the plan says `split` uses small interfaces); a lock plus check-then-insert (the unique constraint is the lock); posting journals first and recording the execution afterwards.
+- **Requirement:** MASTER_PLAN §1 (one `RunInTx` for money writes; salary credit -> allocation engine -> balanced journal -> wallet posting) and §2 posting table.
+- **Not here:** the pay-in journal (PSP clearing -> salary) belongs to credit ingestion in Phase 5, so `Execute` assumes it was posted. Transfer confirmation, failure reversal and retries are Phase 5 and 6. Percentage rules are evaluated against the credit amount; Run Now over "unallocated confirmed funds" still needs the PRD.
