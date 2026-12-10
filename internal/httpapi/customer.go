@@ -1,0 +1,321 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"paysplit/internal/allocation"
+	"paysplit/internal/catalog"
+	"paysplit/internal/identity"
+)
+
+// Catalog is what the customer endpoints need from the catalog service.
+type Catalog interface {
+	CreateWallet(ctx context.Context, p identity.Principal, in catalog.WalletInput) (catalog.Wallet, error)
+	ListWallets(ctx context.Context, p identity.Principal) ([]catalog.WalletView, error)
+	UpdateWallet(ctx context.Context, p identity.Principal, id string, in catalog.WalletInput) (catalog.Wallet, error)
+	DeleteWallet(ctx context.Context, p identity.Principal, id string) error
+
+	CreateBeneficiary(ctx context.Context, p identity.Principal, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
+	ListBeneficiaries(ctx context.Context, p identity.Principal) ([]catalog.Beneficiary, error)
+	UpdateBeneficiary(ctx context.Context, p identity.Principal, id string, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
+	DeleteBeneficiary(ctx context.Context, p identity.Principal, id string) error
+
+	CreateRule(ctx context.Context, p identity.Principal, in catalog.RuleInput) (catalog.Rule, error)
+	ListRules(ctx context.Context, p identity.Principal) ([]catalog.Rule, error)
+	UpdateRule(ctx context.Context, p identity.Principal, id string, in catalog.RuleInput) (catalog.Rule, error)
+	ActivateRule(ctx context.Context, p identity.Principal, id string) (catalog.Rule, error)
+	PauseRule(ctx context.Context, p identity.Principal, id string) (catalog.Rule, error)
+	DeleteRule(ctx context.Context, p identity.Principal, id string) error
+}
+
+func (h *handlers) customerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /wallets", h.require(h.listWallets))
+	mux.HandleFunc("POST /wallets", h.require(h.createWallet))
+	mux.HandleFunc("PATCH /wallets/{id}", h.require(h.updateWallet))
+	mux.HandleFunc("DELETE /wallets/{id}", h.require(h.deleteWallet))
+
+	mux.HandleFunc("GET /beneficiaries", h.require(h.listBeneficiaries))
+	mux.HandleFunc("POST /beneficiaries", h.require(h.createBeneficiary))
+	mux.HandleFunc("PATCH /beneficiaries/{id}", h.require(h.updateBeneficiary))
+	mux.HandleFunc("DELETE /beneficiaries/{id}", h.require(h.deleteBeneficiary))
+
+	mux.HandleFunc("GET /rules", h.require(h.listRules))
+	mux.HandleFunc("POST /rules", h.require(h.createRule))
+	mux.HandleFunc("PATCH /rules/{id}", h.require(h.updateRule))
+	mux.HandleFunc("POST /rules/{id}/activate", h.require(h.activateRule))
+	mux.HandleFunc("POST /rules/{id}/pause", h.require(h.pauseRule))
+	mux.HandleFunc("DELETE /rules/{id}", h.require(h.deleteRule))
+}
+
+// ---- views: what leaves the API. Money is integer kobo; an account number is
+// never present, only its masked form. ----
+
+type walletJSON struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Category    string    `json:"category"`
+	TargetKobo  int64     `json:"target_kobo"`
+	Description string    `json:"description"`
+	BalanceKobo *int64    `json:"balance_kobo,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func walletView(w catalog.Wallet) walletJSON {
+	return walletJSON{ID: w.ID, Name: w.Name, Category: string(w.Category), TargetKobo: int64(w.Target),
+		Description: w.Description, CreatedAt: w.CreatedAt}
+}
+
+type beneficiaryJSON struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Category      string    `json:"category"`
+	BankCode      string    `json:"bank_code"`
+	BankName      string    `json:"bank_name"`
+	AccountNumber string    `json:"account_number"` // masked
+	AccountName   string    `json:"account_name"`
+	Narration     string    `json:"narration"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+func beneficiaryView(b catalog.Beneficiary) beneficiaryJSON {
+	return beneficiaryJSON{ID: b.ID, Name: b.Name, Category: string(b.Category), BankCode: b.BankCode, BankName: b.BankName,
+		AccountNumber: b.MaskedAccount(), AccountName: b.AccountName, Narration: b.Narration, CreatedAt: b.CreatedAt}
+}
+
+type ruleJSON struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	DestinationType string    `json:"destination_type"`
+	DestinationID   string    `json:"destination_id"`
+	Method          string    `json:"method"`
+	AmountKobo      int64     `json:"amount_kobo"`
+	BPS             int       `json:"bps"`
+	Priority        int       `json:"priority"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+func ruleView(r catalog.Rule) ruleJSON {
+	return ruleJSON{ID: r.ID, Name: r.Name, DestinationType: string(r.DestinationType), DestinationID: r.DestinationID,
+		Method: string(r.Method), AmountKobo: int64(r.Amount), BPS: r.BPS, Priority: r.Priority, Status: string(r.Status),
+		CreatedAt: r.CreatedAt}
+}
+
+// ---- request bodies ----
+
+type walletBody struct {
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	TargetKobo  int64  `json:"target_kobo"`
+	Description string `json:"description"`
+}
+
+func (b walletBody) input() catalog.WalletInput {
+	return catalog.WalletInput{Name: b.Name, Category: catalog.WalletCategory(b.Category), Target: b.TargetKobo, Description: b.Description}
+}
+
+type beneficiaryBody struct {
+	Name          string `json:"name"`
+	Category      string `json:"category"`
+	BankCode      string `json:"bank_code"`
+	BankName      string `json:"bank_name"`
+	AccountNumber string `json:"account_number"`
+	AccountName   string `json:"account_name"`
+	Narration     string `json:"narration"`
+}
+
+func (b beneficiaryBody) input() catalog.BeneficiaryInput {
+	return catalog.BeneficiaryInput{Name: b.Name, Category: catalog.BeneficiaryCategory(b.Category), BankCode: b.BankCode,
+		BankName: b.BankName, AccountNumber: b.AccountNumber, AccountName: b.AccountName, Narration: b.Narration}
+}
+
+type ruleBody struct {
+	Name            string `json:"name"`
+	DestinationType string `json:"destination_type"`
+	DestinationID   string `json:"destination_id"`
+	Method          string `json:"method"`
+	AmountKobo      int64  `json:"amount_kobo"`
+	BPS             int    `json:"bps"`
+	Priority        int    `json:"priority"`
+}
+
+func (b ruleBody) input() catalog.RuleInput {
+	return catalog.RuleInput{Name: b.Name, DestinationType: allocation.DestinationType(b.DestinationType),
+		DestinationID: b.DestinationID, Method: allocation.Method(b.Method), Amount: b.AmountKobo, BPS: b.BPS, Priority: b.Priority}
+}
+
+// ---- wallets ----
+
+func (h *handlers) listWallets(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	ws, err := h.Catalog.ListWallets(r.Context(), p)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := make([]walletJSON, 0, len(ws))
+	for _, v := range ws {
+		j := walletView(v.Wallet)
+		bal := int64(v.Balance)
+		j.BalanceKobo = &bal
+		out = append(out, j)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"wallets": out})
+}
+
+func (h *handlers) createWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in walletBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.CreateWallet(r.Context(), p, in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, walletView(v))
+}
+
+func (h *handlers) updateWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in walletBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.UpdateWallet(r.Context(), p, r.PathValue("id"), in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, walletView(v))
+}
+
+func (h *handlers) deleteWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if err := h.Catalog.DeleteWallet(r.Context(), p, r.PathValue("id")); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- beneficiaries ----
+
+func (h *handlers) listBeneficiaries(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	bs, err := h.Catalog.ListBeneficiaries(r.Context(), p)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := make([]beneficiaryJSON, 0, len(bs))
+	for _, b := range bs {
+		out = append(out, beneficiaryView(b))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"beneficiaries": out})
+}
+
+func (h *handlers) createBeneficiary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in beneficiaryBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.CreateBeneficiary(r.Context(), p, in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, beneficiaryView(v))
+}
+
+func (h *handlers) updateBeneficiary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in beneficiaryBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.UpdateBeneficiary(r.Context(), p, r.PathValue("id"), in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, beneficiaryView(v))
+}
+
+func (h *handlers) deleteBeneficiary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if err := h.Catalog.DeleteBeneficiary(r.Context(), p, r.PathValue("id")); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- rules ----
+
+func (h *handlers) listRules(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	rs, err := h.Catalog.ListRules(r.Context(), p)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := make([]ruleJSON, 0, len(rs))
+	for _, v := range rs {
+		out = append(out, ruleView(v))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": out})
+}
+
+func (h *handlers) createRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in ruleBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.CreateRule(r.Context(), p, in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, ruleView(v))
+}
+
+func (h *handlers) updateRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in ruleBody
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v, err := h.Catalog.UpdateRule(r.Context(), p, r.PathValue("id"), in.input())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ruleView(v))
+}
+
+func (h *handlers) activateRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	v, err := h.Catalog.ActivateRule(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ruleView(v))
+}
+
+func (h *handlers) pauseRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	v, err := h.Catalog.PauseRule(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ruleView(v))
+}
+
+func (h *handlers) deleteRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if err := h.Catalog.DeleteRule(r.Context(), p, r.PathValue("id")); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
