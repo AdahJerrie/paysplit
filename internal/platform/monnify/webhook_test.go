@@ -104,10 +104,10 @@ func TestParse(t *testing.T) {
 				Kind: webhook.KindTransferSettled, TransferRef: ref, Outcome: split.OutcomeFailed},
 		},
 		{
-			name: "reversal is ignored, not guessed",
+			name: "reversal is a settlement outcome",
 			body: `{"eventType":"REVERSED_DISBURSEMENT","eventData":{"reference":"` + ref + `"}}`,
 			want: webhook.Event{Provider: "monnify", EventID: "REVERSED_DISBURSEMENT:" + ref, Type: "REVERSED_DISBURSEMENT",
-				Kind: webhook.KindIgnored, Note: "reversal after settlement is not handled yet"},
+				Kind: webhook.KindTransferSettled, TransferRef: ref, Outcome: split.OutcomeReversed},
 		},
 		{
 			name: "foreign reference is ignored",
