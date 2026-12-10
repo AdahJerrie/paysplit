@@ -17,9 +17,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"paysplit/internal/access"
+	"paysplit/internal/audit"
+	"paysplit/internal/catalog"
 	"paysplit/internal/config"
 	"paysplit/internal/httpapi"
+	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/reconcile"
@@ -105,9 +110,23 @@ func run(log *slog.Logger) error {
 		},
 	}
 
+	idStore := postgres.NewIdentityStore(pool)
+	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore}
+	auditor := access.StoreAuditor{Store: idStore}
+	catSvc := &catalog.Service{
+		Store: postgres.NewCatalogStore(pool), Cipher: cipher,
+		Guard: access.Guard{KYC: tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor},
+		AuditFailed: func(a audit.Action, err error) {
+			log.Error("audit write failed", "action", string(a), "error", err.Error())
+		},
+	}
+
 	srv := &http.Server{
-		Addr:              net.JoinHostPort("", cfg.Port),
-		Handler:           httpapi.New(httpapi.Deps{DB: pool, Webhook: webhookSvc, Log: log}),
+		Addr: net.JoinHostPort("", cfg.Port),
+		Handler: httpapi.New(httpapi.Deps{
+			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
+			CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
