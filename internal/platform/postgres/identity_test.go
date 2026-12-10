@@ -295,7 +295,7 @@ func TestIdentityTablesRefuseWhatTheyShould(t *testing.T) {
 		code      string
 	}{
 		{"delete a user", `DELETE FROM users WHERE id=$1`, []any{uid}, pgRestrict},
-		{"truncate users", `TRUNCATE users, user_tokens, sessions`, nil, pgRestrict},
+		{"truncate users", `TRUNCATE users, user_tokens, sessions, kyc_profiles`, nil, pgRestrict},
 		{"upper-case email", `INSERT INTO users (first_name,last_name,email,password_hash) VALUES ('a','b','Mixed@Example.com','x')`, nil, pgCheckViolation},
 		{"duplicate email", `INSERT INTO users (first_name,last_name,email,password_hash) VALUES ('a','b',$1,'x')`, []any{email}, "23505"},
 		{"empty first name", `INSERT INTO users (first_name,last_name,email,password_hash) VALUES ('','b','e-'||gen_random_uuid()||'@x.co','x')`, nil, pgCheckViolation},
