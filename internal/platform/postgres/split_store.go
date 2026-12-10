@@ -196,6 +196,19 @@ func (t *splitTx) SetLineStatus(ctx context.Context, lineID string, to split.Lin
 	return true, nil
 }
 
+// ReverseLine is compare-and-set: changed is false unless the line was
+// successful. The ledger entries are posted by the caller as a new journal.
+func (t *splitTx) ReverseLine(ctx context.Context, lineID string) (bool, error) {
+	_, err := t.q.ReverseExecutionLine(ctx, lineID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reverse line: %w", err)
+	}
+	return true, nil
+}
+
 func (t *splitTx) SetExecutionStatus(ctx context.Context, id string, to split.Status, at time.Time) (bool, error) {
 	_, err := t.q.UpdateExecutionStatus(ctx, sqlcgen.UpdateExecutionStatusParams{
 		ID: id, Status: string(to), CompletedAt: timestamptz(&at),

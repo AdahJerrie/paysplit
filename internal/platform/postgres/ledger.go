@@ -29,6 +29,7 @@ const (
 	EventPayoutStarted    Event = "payout_started"
 	EventPayoutConfirmed  Event = "payout_confirmed"
 	EventPayoutFailed     Event = "payout_failed"
+	EventPayoutReversed   Event = "payout_reversed"
 	EventWalletToSalary   Event = "wallet_to_salary"
 )
 

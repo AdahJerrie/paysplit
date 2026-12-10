@@ -47,6 +47,14 @@ SELECT * FROM execution_lines
 -- name: GetExecutionLineByIdempotencyKey :one
 SELECT * FROM execution_lines WHERE idempotency_key = $1;
 
+-- name: ReverseExecutionLine :one
+-- Compare-and-set for the one move out of a final status (FR-27): a provider
+-- took back a transfer it had paid. completed_at is left as it was.
+UPDATE execution_lines
+   SET status = 'reversed'
+ WHERE id = $1 AND status = 'successful'
+RETURNING id;
+
 -- name: UpdateExecutionLineStatus :one
 -- Compare-and-set, as UpdateExecutionStatus. Only pending -> successful|failed.
 UPDATE execution_lines

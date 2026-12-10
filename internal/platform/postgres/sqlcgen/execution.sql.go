@@ -384,6 +384,21 @@ func (q *Queries) LockExecution(ctx context.Context, id string) (SplitExecution,
 	return i, err
 }
 
+const reverseExecutionLine = `-- name: ReverseExecutionLine :one
+UPDATE execution_lines
+   SET status = 'reversed'
+ WHERE id = $1 AND status = 'successful'
+RETURNING id
+`
+
+// Compare-and-set for the one move out of a final status (FR-27): a provider
+// took back a transfer it had paid. completed_at is left as it was.
+func (q *Queries) ReverseExecutionLine(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, reverseExecutionLine, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
 const updateExecutionLineStatus = `-- name: UpdateExecutionLineStatus :one
 UPDATE execution_lines
    SET status = $2, completed_at = $3
