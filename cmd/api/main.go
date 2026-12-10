@@ -1,0 +1,139 @@
+// Command api is the PaySplit backend: the HTTP server, the transfer worker
+// and the reconciliation sweep in one process. It is the only place adapters
+// are constructed and wired together.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"paysplit/internal/config"
+	"paysplit/internal/httpapi"
+	"paysplit/internal/kyc"
+	"paysplit/internal/platform/monnify"
+	"paysplit/internal/platform/postgres"
+	"paysplit/internal/reconcile"
+	"paysplit/internal/secret"
+	"paysplit/internal/split"
+	"paysplit/internal/webhook"
+	"paysplit/internal/worker"
+)
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	cipher, err := secret.FromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("database unreachable: %w", err)
+	}
+
+	// Async on: Monnify answers "pending" at once and the webhook settles the line.
+	payments, err := monnify.NewClient(monnify.Config{
+		BaseURL: cfg.MonnifyBaseURL, APIKey: cfg.MonnifyAPIKey, SecretKey: cfg.MonnifySecretKey,
+		SourceAccountNumber: cfg.MonnifySourceAccount, Async: true,
+	})
+	if err != nil {
+		return err
+	}
+	parser, err := monnify.NewParser(cfg.MonnifySecretKey)
+	if err != nil {
+		return err
+	}
+
+	clock := systemClock{}
+	splitSvc := split.NewService(postgres.NewSplitStore(pool), clock)
+	tracker := &kyc.Tracker{Profiles: postgres.NewKYCStore(pool)}
+	webhookSvc := webhook.NewService(parser, postgres.NewWebhookStore(pool), postgres.NewActiveRulesSource(pool), splitSvc, clock).
+		WithEligibility(tracker)
+
+	transfers := &worker.TransferHandler{
+		Payments:      payments,
+		Beneficiaries: postgres.NewBeneficiaryResolver(pool, cipher),
+		Settler:       splitSvc,
+		Notifier:      postgres.NewInAppNotifier(pool),
+	}
+	outbox := &worker.Worker{
+		Queue:    postgres.NewOutboxQueue(pool),
+		Handlers: map[string]worker.Handler{split.TopicTransfer: transfers.Handle},
+		// The email.send topic has no handler yet (Resend adapter, Phase 8):
+		// those messages stay pending until it exists.
+	}
+	sweeper := &reconcile.Reconciler{
+		Store: postgres.NewReconcileStore(pool), Payments: payments, Settler: splitSvc,
+		OnSweep: func(r reconcile.Report, err error) {
+			if err != nil {
+				log.Error("reconciliation sweep failed", "error", err)
+				return
+			}
+			log.Info("reconciliation sweep", "report", fmt.Sprintf("%+v", r))
+		},
+	}
+
+	srv := &http.Server{
+		Addr:              net.JoinHostPort("", cfg.Port),
+		Handler:           httpapi.New(httpapi.Deps{DB: pool, Webhook: webhookSvc, Log: log}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+
+	errc := make(chan error, 3)
+	go func() { errc <- fmt.Errorf("transfer worker: %w", outbox.Run(ctx, 2*time.Second)) }()
+	go func() { errc <- fmt.Errorf("reconciliation: %w", sweeper.Run(ctx, 5*time.Minute)) }()
+	go func() {
+		log.Info("listening", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("http server: %w", err)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Info("shutting down")
+	case err := <-errc:
+		stop()
+		if !errors.Is(err, context.Canceled) {
+			log.Error("a component stopped", "error", err)
+		}
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdown)
+}
