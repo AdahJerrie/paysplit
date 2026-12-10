@@ -28,8 +28,9 @@ func (q *Queries) GetUserAccountID(ctx context.Context, arg GetUserAccountIDPara
 }
 
 const getUserWalletAccountID = `-- name: GetUserWalletAccountID :one
-SELECT id FROM ledger_accounts
- WHERE id = $1 AND user_id = $2::uuid AND kind = 'wallet'
+SELECT a.id FROM ledger_accounts a
+ WHERE a.id = $1 AND a.user_id = $2::uuid AND a.kind = 'wallet'
+   AND NOT EXISTS (SELECT 1 FROM wallets w WHERE w.id = a.id AND w.deleted_at IS NOT NULL)
 `
 
 type GetUserWalletAccountIDParams struct {
@@ -37,7 +38,7 @@ type GetUserWalletAccountIDParams struct {
 	UserID string
 }
 
-// Until the wallets table exists (Phase 8), a wallet's id is its ledger account id.
+// A wallet's id is its ledger account id. A deleted wallet no longer receives money.
 func (q *Queries) GetUserWalletAccountID(ctx context.Context, arg GetUserWalletAccountIDParams) (string, error) {
 	row := q.db.QueryRow(ctx, getUserWalletAccountID, arg.ID, arg.UserID)
 	var id string

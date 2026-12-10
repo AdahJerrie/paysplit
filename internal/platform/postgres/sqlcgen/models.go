@@ -169,3 +169,47 @@ type KycProfile struct {
 	CreatedAt     pgtype.Timestamptz
 	UpdatedAt     pgtype.Timestamptz
 }
+
+type Wallet struct {
+	ID          string
+	UserID      string
+	Name        string
+	Category    string
+	TargetKobo  *int64
+	Description string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	DeletedAt   pgtype.Timestamptz
+}
+
+type Beneficiary struct {
+	ID               string
+	UserID           string
+	Name             string
+	Category         string
+	BankCode         string
+	BankName         string
+	AccountNumberEnc string
+	AccountLast4     string
+	AccountName      string
+	Narration        string
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+	DeletedAt        pgtype.Timestamptz
+}
+
+type SplitRule struct {
+	ID            string
+	UserID        string
+	Name          string
+	WalletID      *string
+	BeneficiaryID *string
+	Method        string
+	AmountKobo    *int64
+	Bps           *int32
+	Priority      int32
+	Status        string
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+	DeletedAt     pgtype.Timestamptz
+}

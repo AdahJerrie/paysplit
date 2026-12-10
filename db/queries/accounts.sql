@@ -4,6 +4,7 @@ SELECT id FROM ledger_accounts
  WHERE user_id = sqlc.arg('user_id')::uuid AND kind = sqlc.arg('kind')::text;
 
 -- name: GetUserWalletAccountID :one
--- Until the wallets table exists (Phase 8), a wallet's id is its ledger account id.
-SELECT id FROM ledger_accounts
- WHERE id = $1 AND user_id = sqlc.arg('user_id')::uuid AND kind = 'wallet';
+-- A wallet's id is its ledger account id. A deleted wallet no longer receives money.
+SELECT a.id FROM ledger_accounts a
+ WHERE a.id = $1 AND a.user_id = sqlc.arg('user_id')::uuid AND a.kind = 'wallet'
+   AND NOT EXISTS (SELECT 1 FROM wallets w WHERE w.id = a.id AND w.deleted_at IS NOT NULL);
