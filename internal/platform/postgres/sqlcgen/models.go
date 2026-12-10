@@ -114,3 +114,47 @@ type ReconciliationIssue struct {
 	ResolvedAt   pgtype.Timestamptz
 	ResolvedNote string
 }
+
+type AuditLog struct {
+	ID       int64
+	At       pgtype.Timestamptz
+	ActorID  *string
+	Action   string
+	Metadata []byte
+}
+
+type RateLimit struct {
+	Key         string
+	WindowStart pgtype.Timestamptz
+	Hits        int32
+}
+
+type Session struct {
+	ID        string
+	UserID    string
+	TokenHash []byte
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
+type User struct {
+	ID              string
+	FirstName       string
+	LastName        string
+	Email           string
+	PasswordHash    string
+	EmailVerifiedAt pgtype.Timestamptz
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+}
+
+type UserToken struct {
+	ID        string
+	UserID    string
+	Purpose   string
+	TokenHash []byte
+	ExpiresAt pgtype.Timestamptz
+	UsedAt    pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
