@@ -102,3 +102,15 @@ type WebhookInbox struct {
 	ReceivedAt   pgtype.Timestamptz
 	ProcessedAt  pgtype.Timestamptz
 }
+
+type ReconciliationIssue struct {
+	ID           string
+	Kind         string
+	Reference    string
+	LineID       *string
+	Detail       string
+	Status       string
+	CreatedAt    pgtype.Timestamptz
+	ResolvedAt   pgtype.Timestamptz
+	ResolvedNote string
+}
