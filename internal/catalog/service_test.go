@@ -1,0 +1,543 @@
+package catalog_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"paysplit/internal/access"
+	"paysplit/internal/allocation"
+	"paysplit/internal/audit"
+	"paysplit/internal/catalog"
+	"paysplit/internal/identity"
+	"paysplit/internal/kyc"
+	"paysplit/internal/money"
+	"paysplit/internal/secret"
+	"paysplit/internal/testutil/catstore"
+)
+
+const naira = money.Kobo(100)
+
+type kycFake struct{ status kyc.Status }
+
+func (k *kycFake) Status(context.Context, string) (kyc.Status, error) { return k.status, nil }
+
+type sink struct{ events []identity.AuditEvent }
+
+func (s *sink) Audit(_ context.Context, e identity.AuditEvent) error {
+	s.events = append(s.events, e)
+	return nil
+}
+
+func (s *sink) actions() []string {
+	var out []string
+	for _, e := range s.events {
+		out = append(out, e.Action)
+	}
+	return out
+}
+
+type env struct {
+	db  *catstore.DB
+	svc *catalog.Service
+	kyc *kycFake
+	log *sink
+	me  identity.Principal
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	c, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, k, log := catstore.New(), &kycFake{status: kyc.Approved}, &sink{}
+	n := 0
+	return &env{db: db, kyc: k, log: log, me: identity.Principal{UserID: "u1", SessionID: "s", EmailVerified: true},
+		svc: &catalog.Service{Store: db, Cipher: c, Guard: access.Guard{KYC: k, Audit: log}, Audit: audit.Recorder{Sink: log},
+			NewID: func() string { n++; return "ben-" + string(rune('0'+n)) }}}
+}
+
+func (e *env) as(user string) identity.Principal {
+	return identity.Principal{UserID: user, SessionID: "s", EmailVerified: true}
+}
+
+func (e *env) wallet(t *testing.T, p identity.Principal, name string) catalog.Wallet {
+	t.Helper()
+	w, err := e.svc.CreateWallet(context.Background(), p, catalog.WalletInput{Name: name, Category: catalog.WalletSavings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (e *env) ben(t *testing.T, p identity.Principal, name string) catalog.Beneficiary {
+	t.Helper()
+	b, err := e.svc.CreateBeneficiary(context.Background(), p, catalog.BeneficiaryInput{Name: name, Category: catalog.BenFamily,
+		BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789", AccountName: "ADA OBI"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func fixed(dest allocation.DestinationType, id string, naira_ int64, prio int) catalog.RuleInput {
+	return catalog.RuleInput{Name: "r-" + id, DestinationType: dest, DestinationID: id, Method: allocation.MethodFixed,
+		Amount: naira_ * int64(naira), Priority: prio}
+}
+
+func pct(dest allocation.DestinationType, id string, bps, prio int) catalog.RuleInput {
+	return catalog.RuleInput{Name: "p-" + id, DestinationType: dest, DestinationID: id, Method: allocation.MethodPercentage, BPS: bps, Priority: prio}
+}
+
+func fields(t *testing.T, err error) map[string]string {
+	t.Helper()
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want a validation error, got %v", err)
+	}
+	return ve.Fields
+}
+
+func TestWalletValidation(t *testing.T) {
+	e := newEnv(t)
+	tests := []struct {
+		name  string
+		in    catalog.WalletInput
+		field string
+	}{
+		{"no name", catalog.WalletInput{Name: "  ", Category: catalog.WalletSavings}, "name"},
+		{"long name", catalog.WalletInput{Name: strings.Repeat("a", 61), Category: catalog.WalletSavings}, "name"},
+		{"bad category", catalog.WalletInput{Name: "x", Category: "holiday"}, "category"},
+		{"negative target", catalog.WalletInput{Name: "x", Category: catalog.WalletRent, Target: -1}, "target"},
+		{"long description", catalog.WalletInput{Name: "x", Category: catalog.WalletRent, Description: strings.Repeat("d", 501)}, "description"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := e.svc.CreateWallet(context.Background(), e.me, tc.in)
+			if _, ok := fields(t, err)[tc.field]; !ok {
+				t.Fatalf("no error on %q: %v", tc.field, err)
+			}
+		})
+	}
+	if _, err := e.svc.CreateWallet(context.Background(), identity.Principal{}, catalog.WalletInput{Name: "x", Category: catalog.WalletRent}); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestWalletLifecycleAndOwnership(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Rent pot")
+	e.db.SetBalance(w.ID, 5*naira)
+
+	views, err := e.svc.ListWallets(ctx, e.me)
+	if err != nil || len(views) != 1 || views[0].Balance != 5*naira {
+		t.Fatalf("%+v %v", views, err)
+	}
+	if v, _ := e.svc.ListWallets(ctx, e.as("u2")); len(v) != 0 {
+		t.Fatal("another user must not see the wallet")
+	}
+
+	// Someone else's wallet looks missing, for update and delete, and is audited.
+	if _, err := e.svc.UpdateWallet(ctx, e.as("u2"), w.ID, catalog.WalletInput{Name: "mine now", Category: catalog.WalletBills}); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if err := e.svc.DeleteWallet(ctx, e.as("u2"), w.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if e.db.Wallet(w.ID).Name != "Rent pot" || e.db.Deleted(w.ID) {
+		t.Fatal("a refused request changed the wallet")
+	}
+	if n := countAction(e.log, access.AuditDeniedOwnership); n != 2 {
+		t.Fatalf("%d ownership denials audited", n)
+	}
+
+	got, err := e.svc.UpdateWallet(ctx, e.me, w.ID, catalog.WalletInput{Name: "Rent", Category: catalog.WalletRent, Target: 100 * int64(naira)})
+	if err != nil || got.Name != "Rent" || got.Target != 100*naira {
+		t.Fatalf("%+v %v", got, err)
+	}
+
+	// FR-11: not while it holds money.
+	var ce *catalog.ConflictError
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); !errors.As(err, &ce) {
+		t.Fatalf("%v", err)
+	}
+	e.db.SetBalance(w.ID, 0)
+
+	// Not while a rule points at it.
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); !errors.As(err, &ce) || !strings.Contains(ce.Reason, "rule") {
+		t.Fatalf("%v", err)
+	}
+	if err := e.svc.DeleteRule(ctx, e.me, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); err != nil || !e.db.Deleted(w.ID) {
+		t.Fatalf("%v", err)
+	}
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("a deleted wallet is gone: %v", err)
+	}
+}
+
+func countAction(s *sink, a string) int {
+	n := 0
+	for _, x := range s.actions() {
+		if x == a {
+			n++
+		}
+	}
+	return n
+}
+
+func TestBeneficiaryAccountNumberIsEncryptedAndMasked(t *testing.T) {
+	e := newEnv(t)
+	b := e.ben(t, e.me, "Mama")
+	if b.AccountLast4 != "6789" || b.MaskedAccount() != "******6789" {
+		t.Fatalf("%+v", b)
+	}
+	enc := e.db.Ciphertext(b.ID)
+	if strings.Contains(enc, "0123456789") || !strings.HasPrefix(enc, "v1:") {
+		t.Fatalf("stored value %q", enc)
+	}
+	c, _ := secret.New(make([]byte, 32))
+	if got, err := c.Decrypt(enc, "beneficiary.account:"+b.ID); err != nil || got != "0123456789" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := c.Decrypt(enc, "beneficiary.account:other"); err == nil {
+		t.Fatal("the number must be bound to this beneficiary")
+	}
+	for _, ev := range e.log.events {
+		for k, v := range ev.Metadata {
+			if s, ok := v.(string); ok && (strings.Contains(s, "0123456789") || strings.Contains(k, "account_number")) {
+				t.Fatalf("the audit log must not hold the number: %+v", ev)
+			}
+		}
+	}
+	if got := countAction(e.log, "beneficiary_added"); got != 1 {
+		t.Fatalf("%d", got)
+	}
+}
+
+func TestBeneficiaryValidation(t *testing.T) {
+	e := newEnv(t)
+	good := catalog.BeneficiaryInput{Name: "Mama", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789", AccountName: "ADA OBI"}
+	mod := func(f func(*catalog.BeneficiaryInput)) catalog.BeneficiaryInput { in := good; f(&in); return in }
+	tests := []struct {
+		name  string
+		in    catalog.BeneficiaryInput
+		field string
+	}{
+		{"short account", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "012345678" }), "account_number"},
+		{"letters in account", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "01234abcde" }), "account_number"},
+		{"empty account on create", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "" }), "account_number"},
+		{"no verified name", mod(func(i *catalog.BeneficiaryInput) { i.AccountName = "" }), "account_name"},
+		{"bad bank code", mod(func(i *catalog.BeneficiaryInput) { i.BankCode = "GTB" }), "bank_code"},
+		{"bad category", mod(func(i *catalog.BeneficiaryInput) { i.Category = "friend" }), "category"},
+		{"no name", mod(func(i *catalog.BeneficiaryInput) { i.Name = "" }), "name"},
+		{"long narration", mod(func(i *catalog.BeneficiaryInput) { i.Narration = strings.Repeat("n", 101) }), "narration"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := e.svc.CreateBeneficiary(context.Background(), e.me, tc.in)
+			if _, ok := fields(t, err)[tc.field]; !ok {
+				t.Fatalf("no error on %q: %v", tc.field, err)
+			}
+		})
+	}
+}
+
+func TestBeneficiaryUpdateKeepsOrReplacesTheNumber(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mama")
+	before := e.db.Ciphertext(b.ID)
+
+	in := catalog.BeneficiaryInput{Name: "Mum", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountName: "ADA OBI", Narration: "rent"}
+	got, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in)
+	if err != nil || got.Name != "Mum" || got.AccountLast4 != "6789" || e.db.Ciphertext(b.ID) != before {
+		t.Fatalf("%+v %v", got, err)
+	}
+	in.AccountNumber, in.AccountName = "9876543210", "ADA OBI NEW"
+	got, err = e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in)
+	if err != nil || got.AccountLast4 != "3210" || e.db.Ciphertext(b.ID) == before {
+		t.Fatalf("%+v %v", got, err)
+	}
+	c, _ := secret.New(make([]byte, 32))
+	if n, err := c.Decrypt(e.db.Ciphertext(b.ID), "beneficiary.account:"+b.ID); err != nil || n != "9876543210" {
+		t.Fatalf("%q %v", n, err)
+	}
+	in.AccountName = ""
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err == nil {
+		t.Fatal("a changed account needs a verified name")
+	}
+	in.AccountName = "ADA OBI NEW"
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.as("u2"), b.ID, in); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestBeneficiaryDeleteRules(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mama")
+	var ce *catalog.ConflictError
+	r, _ := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationBeneficiary, b.ID, 10, 1))
+	if err := e.svc.DeleteBeneficiary(ctx, e.me, b.ID); !errors.As(err, &ce) {
+		t.Fatalf("a rule still uses it: %v", err)
+	}
+	_ = e.svc.DeleteRule(ctx, e.me, r.ID)
+	e.db.SetPending(b.ID, true)
+	if err := e.svc.DeleteBeneficiary(ctx, e.me, b.ID); !errors.As(err, &ce) || !strings.Contains(ce.Reason, "in progress") {
+		t.Fatalf("a transfer is pending: %v", err)
+	}
+	e.db.SetPending(b.ID, false)
+	if err := e.svc.DeleteBeneficiary(ctx, e.as("u2"), b.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if err := e.svc.DeleteBeneficiary(ctx, e.me, b.ID); err != nil || !e.db.Deleted(b.ID) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestRuleValidation(t *testing.T) {
+	e := newEnv(t)
+	w := e.wallet(t, e.me, "Savings")
+	base := fixed(allocation.DestinationWallet, w.ID, 100, 1)
+	mod := func(f func(*catalog.RuleInput)) catalog.RuleInput { in := base; f(&in); return in }
+	tests := []struct {
+		name  string
+		in    catalog.RuleInput
+		field string
+	}{
+		{"zero amount", mod(func(i *catalog.RuleInput) { i.Amount = 0 }), "amount"},
+		{"negative amount", mod(func(i *catalog.RuleInput) { i.Amount = -5 }), "amount"},
+		{"fixed with percentage", mod(func(i *catalog.RuleInput) { i.BPS = 10 }), "percentage"},
+		{"percentage 0", mod(func(i *catalog.RuleInput) { i.Method, i.Amount, i.BPS = allocation.MethodPercentage, 0, 0 }), "percentage"},
+		{"percentage over 100", mod(func(i *catalog.RuleInput) { i.Method, i.Amount, i.BPS = allocation.MethodPercentage, 0, 10001 }), "percentage"},
+		{"percentage with amount", mod(func(i *catalog.RuleInput) { i.Method, i.BPS = allocation.MethodPercentage, 1000 }), "amount"},
+		{"unknown method", mod(func(i *catalog.RuleInput) { i.Method = "half" }), "method"},
+		{"priority 0", mod(func(i *catalog.RuleInput) { i.Priority = 0 }), "priority"},
+		{"priority 11", mod(func(i *catalog.RuleInput) { i.Priority = 11 }), "priority"},
+		{"no name", mod(func(i *catalog.RuleInput) { i.Name = "" }), "name"},
+		{"no destination", mod(func(i *catalog.RuleInput) { i.DestinationID = "" }), "destination_id"},
+		{"bad destination type", mod(func(i *catalog.RuleInput) { i.DestinationType = "cash" }), "destination_type"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := e.svc.CreateRule(context.Background(), e.me, tc.in)
+			if _, ok := fields(t, err)[tc.field]; !ok {
+				t.Fatalf("no error on %q: %v", tc.field, err)
+			}
+		})
+	}
+	if e.db.CountRules() != 0 {
+		t.Fatal("a refused rule was stored")
+	}
+}
+
+func TestRuleCanOnlyPointAtYourOwnDestinations(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	theirWallet := e.wallet(t, e.as("u2"), "Theirs")
+	theirBen := e.ben(t, e.as("u2"), "Theirs")
+	for _, in := range []catalog.RuleInput{
+		fixed(allocation.DestinationWallet, theirWallet.ID, 10, 1),
+		fixed(allocation.DestinationBeneficiary, theirBen.ID, 10, 1),
+		fixed(allocation.DestinationWallet, "no-such-wallet", 10, 1),
+	} {
+		if _, err := e.svc.CreateRule(ctx, e.me, in); !errors.Is(err, access.ErrNotFound) {
+			t.Fatalf("%+v: %v", in, err)
+		}
+	}
+	if e.db.CountRules() != 0 {
+		t.Fatal("a rule was stored for a foreign destination")
+	}
+}
+
+func TestOneRulePerDestination(t *testing.T) {
+	e := newEnv(t)
+	w := e.wallet(t, e.me, "Savings")
+	if _, err := e.svc.CreateRule(context.Background(), e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1)); err != nil {
+		t.Fatal(err)
+	}
+	var ce *catalog.ConflictError
+	if _, err := e.svc.CreateRule(context.Background(), e.me, fixed(allocation.DestinationWallet, w.ID, 20, 2)); !errors.As(err, &ce) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestActivationNeedsVerifiedEmailAndApprovedKYC(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Savings")
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	if err != nil || r.Status != catalog.RuleDraft {
+		t.Fatalf("drafts need no KYC: %+v %v", r, err)
+	}
+	for _, s := range []kyc.Status{kyc.NotStarted, kyc.InProgress, kyc.PendingReview, kyc.ActionRequired, kyc.Rejected, kyc.ReverificationRequired} {
+		e.kyc.status = s
+		var ke *access.KYCRequiredError
+		if _, err := e.svc.ActivateRule(ctx, e.me, r.ID); !errors.As(err, &ke) || ke.Status != s {
+			t.Fatalf("%s: %v", s, err)
+		}
+		if e.db.Rule(r.ID).Status != catalog.RuleDraft {
+			t.Fatalf("%s: rule went live", s)
+		}
+	}
+	e.kyc.status = kyc.Approved
+	unverified := identity.Principal{UserID: "u1", EmailVerified: false}
+	if _, err := e.svc.ActivateRule(ctx, unverified, r.ID); !errors.Is(err, identity.ErrEmailNotVerified) {
+		t.Fatalf("%v", err)
+	}
+	got, err := e.svc.ActivateRule(ctx, e.me, r.ID)
+	if err != nil || got.Status != catalog.RuleActive || e.db.Rule(r.ID).Status != catalog.RuleActive {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// Again: no change, no second audit event.
+	if _, err := e.svc.ActivateRule(ctx, e.me, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAction(e.log, "rule_activated"); n != 1 {
+		t.Fatalf("%d activation events", n)
+	}
+}
+
+func TestActivationChecksTheWholeLiveSet(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w1, w2, w3 := e.wallet(t, e.me, "A"), e.wallet(t, e.me, "B"), e.wallet(t, e.me, "C")
+	create := func(in catalog.RuleInput) catalog.Rule {
+		r, err := e.svc.CreateRule(ctx, e.me, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	var ce *catalog.ConflictError
+
+	// Percentages: 60% + 50% > 100%.
+	p1 := create(pct(allocation.DestinationWallet, w1.ID, 6000, 1))
+	p2 := create(pct(allocation.DestinationWallet, w2.ID, 5000, 2))
+	if _, err := e.svc.ActivateRule(ctx, e.me, p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ActivateRule(ctx, e.me, p2.ID); !errors.As(err, &ce) || !strings.Contains(ce.Reason, "100%") {
+		t.Fatalf("%v", err)
+	}
+	if e.db.Rule(p2.ID).Status == catalog.RuleActive {
+		t.Fatal("the rejected rule went live")
+	}
+
+	// Amounts against the last salary: 60% of 100,000 = 60,000; 50,000 more fits, 50,001 does not.
+	e.db.SetLastSalary("u1", 100_000*naira)
+	f := create(fixed(allocation.DestinationWallet, w3.ID, 40_001, 3))
+	if _, err := e.svc.ActivateRule(ctx, e.me, f.ID); !errors.As(err, &ce) || !strings.Contains(ce.Reason, "salary") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := e.svc.UpdateRule(ctx, e.me, f.ID, fixed(allocation.DestinationWallet, w3.ID, 40_000, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ActivateRule(ctx, e.me, f.ID); err != nil {
+		t.Fatalf("exactly the whole salary must fit: %v", err)
+	}
+
+	// Editing a live rule re-checks the set.
+	if _, err := e.svc.UpdateRule(ctx, e.me, p1.ID, pct(allocation.DestinationWallet, w1.ID, 6001, 1)); !errors.As(err, &ce) {
+		t.Fatalf("a live edit must be re-validated: %v", err)
+	}
+	if e.db.Rule(p1.ID).BPS != 6000 {
+		t.Fatal("a refused edit changed the rule")
+	}
+
+	// Pausing frees the room, and needs no KYC.
+	e.kyc.status = kyc.Rejected
+	if _, err := e.svc.PauseRule(ctx, e.me, f.ID); err != nil {
+		t.Fatalf("pausing must always be allowed: %v", err)
+	}
+	if got := e.db.Rule(f.ID).Status; got != catalog.RulePaused {
+		t.Fatal(got)
+	}
+}
+
+func TestRuleOwnershipAndAudit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Savings")
+	r, _ := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	other := e.as("u2")
+	if _, err := e.svc.ActivateRule(ctx, other, r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := e.svc.PauseRule(ctx, other, r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := e.svc.UpdateRule(ctx, other, r.ID, fixed(allocation.DestinationWallet, w.ID, 99, 1)); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if err := e.svc.DeleteRule(ctx, other, r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if got := e.db.Rule(r.ID); got.Status != catalog.RuleDraft || got.Amount != 10*naira || e.db.Deleted(r.ID) {
+		t.Fatalf("a foreign request changed the rule: %+v", got)
+	}
+	if _, err := e.svc.ActivateRule(ctx, e.me, "missing"); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+
+	_, _ = e.svc.UpdateRule(ctx, e.me, r.ID, fixed(allocation.DestinationWallet, w.ID, 20, 1))
+	_, _ = e.svc.ActivateRule(ctx, e.me, r.ID)
+	_, _ = e.svc.PauseRule(ctx, e.me, r.ID)
+	_ = e.svc.DeleteRule(ctx, e.me, r.ID)
+	var got []string
+	for _, a := range e.log.actions() {
+		if !strings.HasPrefix(a, "access_denied") {
+			got = append(got, a)
+		}
+	}
+	want := []string{"rule_created", "rule_updated", "rule_activated", "rule_paused", "rule_deleted"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("audit trail %v, want %v", got, want)
+	}
+	for _, ev := range e.log.events {
+		if ev.Action == "rule_activated" && ev.ActorID != "u1" {
+			t.Fatalf("%+v", ev)
+		}
+	}
+}
+
+func TestUsersAreSerialisedOnWrites(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Savings")
+	r, _ := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	before := e.db.Locks
+	_, _ = e.svc.ActivateRule(ctx, e.me, r.ID)
+	if e.db.Locks == before {
+		t.Fatal("activation must take the per-user lock, or two activations could together break the 100% rule")
+	}
+}
+
+func TestAuditFailureDoesNotUndoTheChange(t *testing.T) {
+	e := newEnv(t)
+	var failed []audit.Action
+	e.svc.AuditFailed = func(a audit.Action, _ error) { failed = append(failed, a) }
+	e.svc.Audit = audit.Recorder{Sink: failingSink{}}
+	w := e.wallet(t, e.me, "Savings")
+	r, err := e.svc.CreateRule(context.Background(), e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	if err != nil || e.db.Rule(r.ID).ID == "" {
+		t.Fatalf("%v", err)
+	}
+	if len(failed) != 1 || failed[0] != audit.RuleCreated {
+		t.Fatalf("%v", failed)
+	}
+}
+
+type failingSink struct{}
+
+func (failingSink) Audit(context.Context, identity.AuditEvent) error { return errors.New("db down") }

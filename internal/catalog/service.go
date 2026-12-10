@@ -1,0 +1,477 @@
+package catalog
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+
+	"paysplit/internal/access"
+	"paysplit/internal/allocation"
+	"paysplit/internal/audit"
+	"paysplit/internal/identity"
+	"paysplit/internal/money"
+	"paysplit/internal/secret"
+)
+
+// Service holds the rules for wallets, beneficiaries and split rules. Every
+// method takes the signed-in Principal; nothing trusts an id from the request.
+type Service struct {
+	Store  Store
+	Cipher *secret.Cipher
+	Guard  access.Guard
+	Audit  audit.Recorder
+	// NewID makes a beneficiary id (the id is part of the encryption context, so
+	// it must exist before the row). Defaults to a random UUID.
+	NewID func() string
+	// AuditFailed is told when an event could not be written after the change
+	// was saved. Optional.
+	AuditFailed func(action audit.Action, err error)
+}
+
+func (s *Service) newID() string {
+	if s.NewID != nil {
+		return s.NewID()
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func (s *Service) record(ctx context.Context, p identity.Principal, a audit.Action, meta audit.Meta) {
+	if err := s.Audit.Record(ctx, p.UserID, a, meta); err != nil && s.AuditFailed != nil {
+		s.AuditFailed(a, err)
+	}
+}
+
+func signedIn(p identity.Principal) error {
+	if p.UserID == "" {
+		return identity.ErrUnauthenticated
+	}
+	return nil
+}
+
+func beneficiaryContext(id string) string { return "beneficiary.account:" + id }
+
+// ---- wallets ----
+
+func (s *Service) CreateWallet(ctx context.Context, p identity.Principal, in WalletInput) (Wallet, error) {
+	if err := signedIn(p); err != nil {
+		return Wallet{}, err
+	}
+	if err := in.validate(); err != nil {
+		return Wallet{}, err
+	}
+	var out Wallet
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		if err := tx.LockUser(ctx, p.UserID); err != nil {
+			return err
+		}
+		w, err := tx.InsertWallet(ctx, Wallet{UserID: p.UserID, Name: in.Name, Category: in.Category,
+			Target: money.Kobo(in.Target), Description: in.Description})
+		out = w
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) ListWallets(ctx context.Context, p identity.Principal) ([]WalletView, error) {
+	if err := signedIn(p); err != nil {
+		return nil, err
+	}
+	var out []WalletView
+	err := s.Store.RunInTx(ctx, func(tx Tx) (err error) { out, err = tx.ListWallets(ctx, p.UserID); return })
+	return out, err
+}
+
+func (s *Service) UpdateWallet(ctx context.Context, p identity.Principal, id string, in WalletInput) (Wallet, error) {
+	if err := signedIn(p); err != nil {
+		return Wallet{}, err
+	}
+	if err := in.validate(); err != nil {
+		return Wallet{}, err
+	}
+	var out Wallet
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		w, err := tx.GetWallet(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "wallet", w.UserID); err != nil {
+			return err
+		}
+		w.Name, w.Category, w.Target, w.Description = in.Name, in.Category, money.Kobo(in.Target), in.Description
+		out = w
+		return tx.UpdateWallet(ctx, w)
+	})
+	return out, err
+}
+
+// DeleteWallet refuses while the wallet holds money or a live rule points at it.
+func (s *Service) DeleteWallet(ctx context.Context, p identity.Principal, id string) error {
+	if err := signedIn(p); err != nil {
+		return err
+	}
+	return s.Store.RunInTx(ctx, func(tx Tx) error {
+		w, err := tx.GetWallet(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "wallet", w.UserID); err != nil {
+			return err
+		}
+		if err := tx.LockUser(ctx, p.UserID); err != nil {
+			return err
+		}
+		bal, err := tx.WalletBalance(ctx, id)
+		if err != nil {
+			return err
+		}
+		if bal != 0 {
+			return &ConflictError{Reason: "this wallet still has money in it; move it back to your salary account first"}
+		}
+		rules, err := tx.ListRules(ctx, p.UserID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rules {
+			if r.DestinationType == allocation.DestinationWallet && r.DestinationID == id {
+				return &ConflictError{Reason: "a rule still sends money to this wallet; delete the rule first"}
+			}
+		}
+		return tx.DeleteWallet(ctx, id)
+	})
+}
+
+// ---- beneficiaries ----
+
+func (s *Service) CreateBeneficiary(ctx context.Context, p identity.Principal, in BeneficiaryInput) (Beneficiary, error) {
+	if err := signedIn(p); err != nil {
+		return Beneficiary{}, err
+	}
+	if err := in.validate(true); err != nil {
+		return Beneficiary{}, err
+	}
+	id := s.newID()
+	enc, err := s.Cipher.Encrypt(in.AccountNumber, beneficiaryContext(id))
+	if err != nil {
+		return Beneficiary{}, fmt.Errorf("encrypt account number: %w", err)
+	}
+	b := Beneficiary{ID: id, UserID: p.UserID, Name: in.Name, Category: in.Category, BankCode: in.BankCode,
+		BankName: in.BankName, AccountLast4: secret.Last4(in.AccountNumber), AccountName: in.AccountName, Narration: in.Narration}
+	if err := s.Store.RunInTx(ctx, func(tx Tx) error { return tx.InsertBeneficiary(ctx, b, enc) }); err != nil {
+		return Beneficiary{}, err
+	}
+	s.record(ctx, p, audit.BeneficiaryAdded, audit.Meta{"beneficiary_id": id})
+	return b, nil
+}
+
+func (s *Service) ListBeneficiaries(ctx context.Context, p identity.Principal) ([]Beneficiary, error) {
+	if err := signedIn(p); err != nil {
+		return nil, err
+	}
+	var out []Beneficiary
+	err := s.Store.RunInTx(ctx, func(tx Tx) (err error) { out, err = tx.ListBeneficiaries(ctx, p.UserID); return })
+	return out, err
+}
+
+// UpdateBeneficiary changes details. When the bank or account number changes
+// the caller must pass the account name from a fresh name enquiry (FR-10); the
+// service cannot check that, it can only refuse an empty one.
+func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, id string, in BeneficiaryInput) (Beneficiary, error) {
+	if err := signedIn(p); err != nil {
+		return Beneficiary{}, err
+	}
+	if err := in.validate(false); err != nil {
+		return Beneficiary{}, err
+	}
+	var out Beneficiary
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		b, err := tx.GetBeneficiary(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "beneficiary", b.UserID); err != nil {
+			return err
+		}
+		var enc *string
+		b.Name, b.Category, b.Narration = in.Name, in.Category, in.Narration
+		b.BankCode, b.BankName, b.AccountName = in.BankCode, in.BankName, in.AccountName
+		if in.AccountNumber != "" {
+			e, err := s.Cipher.Encrypt(in.AccountNumber, beneficiaryContext(id))
+			if err != nil {
+				return fmt.Errorf("encrypt account number: %w", err)
+			}
+			enc, b.AccountLast4 = &e, secret.Last4(in.AccountNumber)
+		}
+		out = b
+		return tx.UpdateBeneficiary(ctx, b, enc)
+	})
+	if err != nil {
+		return Beneficiary{}, err
+	}
+	s.record(ctx, p, audit.BeneficiaryChanged, audit.Meta{"beneficiary_id": id, "account_changed": in.AccountNumber != ""})
+	return out, nil
+}
+
+// DeleteBeneficiary refuses while a rule uses it or a transfer to it is pending.
+func (s *Service) DeleteBeneficiary(ctx context.Context, p identity.Principal, id string) error {
+	if err := signedIn(p); err != nil {
+		return err
+	}
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		b, err := tx.GetBeneficiary(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "beneficiary", b.UserID); err != nil {
+			return err
+		}
+		if err := tx.LockUser(ctx, p.UserID); err != nil {
+			return err
+		}
+		rules, err := tx.ListRules(ctx, p.UserID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rules {
+			if r.DestinationType == allocation.DestinationBeneficiary && r.DestinationID == id {
+				return &ConflictError{Reason: "a rule still sends money to this beneficiary; delete the rule first"}
+			}
+		}
+		pending, err := tx.BeneficiaryHasPendingTransfer(ctx, id)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return &ConflictError{Reason: "a transfer to this beneficiary is still in progress"}
+		}
+		return tx.DeleteBeneficiary(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	s.record(ctx, p, audit.BeneficiaryRemoved, audit.Meta{"beneficiary_id": id})
+	return nil
+}
+
+// ---- rules ----
+
+// CreateRule saves a draft. Drafts need no KYC (FR-06) and are not validated
+// against the others: that happens when the rule is activated.
+func (s *Service) CreateRule(ctx context.Context, p identity.Principal, in RuleInput) (Rule, error) {
+	if err := signedIn(p); err != nil {
+		return Rule{}, err
+	}
+	if err := in.validate(true); err != nil {
+		return Rule{}, err
+	}
+	var out Rule
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		if err := tx.LockUser(ctx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.ownDestination(ctx, tx, p, in.DestinationType, in.DestinationID); err != nil {
+			return err
+		}
+		r, err := tx.InsertRule(ctx, Rule{UserID: p.UserID, Name: in.Name, DestinationType: in.DestinationType,
+			DestinationID: in.DestinationID, Method: in.Method, Amount: money.Kobo(in.Amount), BPS: in.BPS,
+			Priority: in.Priority, Status: RuleDraft})
+		if errors.Is(err, ErrDuplicateDestination) {
+			return &ConflictError{Reason: "you already have a rule for this destination"}
+		}
+		out = r
+		return err
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	s.record(ctx, p, audit.RuleCreated, audit.Meta{"rule_id": out.ID})
+	return out, nil
+}
+
+func (s *Service) ownDestination(ctx context.Context, tx Tx, p identity.Principal, t allocation.DestinationType, id string) error {
+	switch t {
+	case allocation.DestinationWallet:
+		w, err := tx.GetWallet(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.Guard.Owns(ctx, p, "wallet", w.UserID)
+	default:
+		b, err := tx.GetBeneficiary(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.Guard.Owns(ctx, p, "beneficiary", b.UserID)
+	}
+}
+
+func (s *Service) ListRules(ctx context.Context, p identity.Principal) ([]Rule, error) {
+	if err := signedIn(p); err != nil {
+		return nil, err
+	}
+	var out []Rule
+	err := s.Store.RunInTx(ctx, func(tx Tx) (err error) { out, err = tx.ListRules(ctx, p.UserID); return })
+	return out, err
+}
+
+// UpdateRule changes amount, method, priority or name. A live rule is checked
+// again together with the user's other live rules.
+func (s *Service) UpdateRule(ctx context.Context, p identity.Principal, id string, in RuleInput) (Rule, error) {
+	if err := signedIn(p); err != nil {
+		return Rule{}, err
+	}
+	if err := in.validate(false); err != nil {
+		return Rule{}, err
+	}
+	var out Rule
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		r, err := s.ownRule(ctx, tx, p, id)
+		if err != nil {
+			return err
+		}
+		r.Name, r.Method, r.Amount, r.BPS, r.Priority = in.Name, in.Method, money.Kobo(in.Amount), in.BPS, in.Priority
+		if r.Status == RuleActive {
+			if err := s.checkLiveSet(ctx, tx, p.UserID, r); err != nil {
+				return err
+			}
+		}
+		out = r
+		return tx.UpdateRule(ctx, r)
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	s.record(ctx, p, audit.RuleUpdated, audit.Meta{"rule_id": id})
+	return out, nil
+}
+
+// ActivateRule makes a rule live. It needs a verified email and approved KYC
+// (FR-06) and must fit with the user's other live rules: at most one rule per
+// destination, percentages within 100%, and fixed plus percentage amounts
+// within the last salary (when there is one).
+func (s *Service) ActivateRule(ctx context.Context, p identity.Principal, id string) (Rule, error) {
+	if err := s.Guard.RequireDisbursement(ctx, p, access.ActivateRule); err != nil {
+		return Rule{}, err
+	}
+	var out Rule
+	changed := false
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		r, err := s.ownRule(ctx, tx, p, id)
+		if err != nil {
+			return err
+		}
+		out = r
+		if r.Status == RuleActive {
+			return nil
+		}
+		r.Status = RuleActive
+		if err := s.checkLiveSet(ctx, tx, p.UserID, r); err != nil {
+			return err
+		}
+		out, changed = r, true
+		return tx.UpdateRule(ctx, r)
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	if changed {
+		s.record(ctx, p, audit.RuleActivated, audit.Meta{"rule_id": id})
+	}
+	return out, nil
+}
+
+// PauseRule stops a rule from running. It is not gated by KYC: stopping is always allowed.
+func (s *Service) PauseRule(ctx context.Context, p identity.Principal, id string) (Rule, error) {
+	if err := signedIn(p); err != nil {
+		return Rule{}, err
+	}
+	var out Rule
+	changed := false
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		r, err := s.ownRule(ctx, tx, p, id)
+		if err != nil {
+			return err
+		}
+		out = r
+		if r.Status == RulePaused {
+			return nil
+		}
+		r.Status = RulePaused
+		out, changed = r, true
+		return tx.UpdateRule(ctx, r)
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	if changed {
+		s.record(ctx, p, audit.RulePaused, audit.Meta{"rule_id": id})
+	}
+	return out, nil
+}
+
+func (s *Service) DeleteRule(ctx context.Context, p identity.Principal, id string) error {
+	if err := signedIn(p); err != nil {
+		return err
+	}
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		if _, err := s.ownRule(ctx, tx, p, id); err != nil {
+			return err
+		}
+		return tx.DeleteRule(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	s.record(ctx, p, audit.RuleDeleted, audit.Meta{"rule_id": id})
+	return nil
+}
+
+// ownRule locks the user's catalog, loads the rule and checks it is theirs.
+func (s *Service) ownRule(ctx context.Context, tx Tx, p identity.Principal, id string) (Rule, error) {
+	r, err := tx.GetRule(ctx, id)
+	if err != nil {
+		return Rule{}, err
+	}
+	if err := s.Guard.Owns(ctx, p, "rule", r.UserID); err != nil {
+		return Rule{}, err
+	}
+	if err := tx.LockUser(ctx, p.UserID); err != nil {
+		return Rule{}, err
+	}
+	// Read again under the lock so a concurrent change is not overwritten.
+	return tx.GetRule(ctx, id)
+}
+
+// checkLiveSet validates candidate together with the user's other live rules.
+func (s *Service) checkLiveSet(ctx context.Context, tx Tx, userID string, candidate Rule) error {
+	all, err := tx.ListRules(ctx, userID)
+	if err != nil {
+		return err
+	}
+	set := []allocation.Rule{candidate.toAllocation()}
+	for _, r := range all {
+		if r.Status == RuleActive && r.ID != candidate.ID {
+			set = append(set, r.toAllocation())
+		}
+	}
+	salary, err := tx.LastSalary(ctx, userID)
+	if err != nil {
+		return err
+	}
+	switch err := allocation.ValidateActive(set, salary); {
+	case err == nil:
+		return nil
+	case errors.Is(err, allocation.ErrPercentageOver100):
+		return &ConflictError{Reason: "your active percentage rules would add up to more than 100%"}
+	case errors.Is(err, allocation.ErrOverAllocated):
+		return &ConflictError{Reason: "your active rules would add up to more than your last salary"}
+	case errors.Is(err, allocation.ErrDuplicateDestination):
+		return &ConflictError{Reason: "two active rules would send to the same destination"}
+	default:
+		return err
+	}
+}
