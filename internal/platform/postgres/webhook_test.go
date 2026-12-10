@@ -385,7 +385,23 @@ func countSent(p *countingProvider) int {
 func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 	w := newWhFixture(t)
 	key := "test:" + w.uuid(t)
+	queue := postgres.NewOutboxQueue(w.pool)
+	topics := []string{"notification.in_app"}
+
 	// notification.in_app is a topic nothing else enqueues, so this test owns it.
+	// The database may be shared and the outbox is never cleaned up, so earlier
+	// runs (failed ones too) leave messages behind on the topic. Drain them
+	// through the queue first, so only this test's message is in play.
+	var dbNow time.Time
+	must(t, w.pool.QueryRow(w.ctx, `SELECT now()`).Scan(&dbNow))
+	for {
+		m, ok, err := queue.Claim(w.ctx, topics, dbNow.Add(24*time.Hour), time.Minute)
+		must(t, err)
+		if !ok {
+			break
+		}
+		must(t, queue.Complete(w.ctx, m.ID, dbNow))
+	}
 	must(t, postgres.RunInTx(w.ctx, w.pool, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		for i := 0; i < 3; i++ { // enqueueing the same key three times is one message
@@ -399,8 +415,6 @@ func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 		t.Fatalf("%d messages for one key", got)
 	}
 
-	queue := postgres.NewOutboxQueue(w.pool)
-	topics := []string{"notification.in_app"}
 	// next_attempt_at defaults to the database's now(). Claim against the
 	// database's clock too, so a drifting test machine (common in WSL) cannot
 	// make a freshly enqueued message look like it is not due yet.
