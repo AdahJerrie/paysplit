@@ -158,3 +158,14 @@ type UserToken struct {
 	UsedAt    pgtype.Timestamptz
 	CreatedAt pgtype.Timestamptz
 }
+
+type KycProfile struct {
+	UserID        string
+	IdentityCheck string
+	LivenessCheck string
+	Status        string
+	IdentityRef   string
+	LivenessRef   string
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+}
