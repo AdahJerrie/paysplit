@@ -276,3 +276,17 @@
 - **Requirement:** PRD FR-26, FR-06 (KYC gates), ownership checks in MASTER_PLAN §2; Phase 8 "customer endpoints".
 - **Assumptions to confirm:** the web app is served from the same site as the API, or is cross-site and will need `SameSite=None; Secure` and an allow-listed origin (CORS) added; sessions last 7 days.
 - **Not built yet:** IP-based rate limits, CORS, a request-id/logging middleware, KYC endpoints and the Bytid webhook, Run Now, history and statements, name enquiry when saving a beneficiary, wallet transfers, the email adapter (verification and reset links stay in the outbox until it exists), admin endpoints, and the OpenAPI file.
+
+## ADR-018: Email goes out through the outbox as plain text via Resend; failures are sorted into retry and give-up
+- **Decision:**
+  1. **`internal/email`** turns an `email.send` job into a subject and plain-text body (`verify_email`, `reset_password`, `password_changed`, `salary_received`, `transfer_reversed`, `transfer_failed`, `insufficient_funds`) and hands it to a `Sender`. It runs as a worker handler on the existing outbox, so an email is sent after the change that caused it has committed, never inside its transaction.
+  2. **Links** are `APP_BASE_URL` + `/verify-email?token=...` or `/reset-password?token=...`, with the token query-escaped. The web app must serve those two pages and post the token to `POST /auth/verify-email` or `/auth/reset-password`.
+  3. **Plain text only.** No HTML means nothing for a name or value to break out of; the greeting name is collapsed to one line so it cannot add lines or headers.
+  4. **`internal/platform/resend`** posts to Resend's `/emails` with the outbox key as `Idempotency-Key`, so a retry after a crash or timeout does not send twice. Timeouts, network errors, 429, 409 and 5xx are retried with the worker's backoff; other 4xx (bad key, bad sender, bad address) are permanent. A job that cannot render, or names a user that does not exist, is permanent.
+  5. **Error text never holds an address, a token, a body or the API key**, because the worker stores it.
+  6. **Config:** `RESEND_API_KEY`, `EMAIL_FROM` and `APP_BASE_URL` come as a group: all three or none. With none, the API starts and email jobs wait in the outbox, with a warning in the log.
+- **Why:** FR-26 (no PII in logs) and "a replayed event creates nothing" apply to email as to money: the outbox plus an idempotency key gives at-least-once delivery that the provider collapses to once. Plain text keeps the first version small and safe.
+- **Refused:** sending inside the request or the database transaction (a slow provider would hold locks and a rollback could still have sent mail); HTML templates for now; putting the token in the subject or in logs.
+- **Requirement:** MASTER_PLAN Phase 8 (Resend adapter; templates verify_email, reset_password, password_changed, transfer_reversed); PRD FR-26.
+- **Assumptions to confirm:** the sender domain is verified in Resend (until it is, only the test sender works and mail goes only to your own address); the raw verification or reset token sits in the outbox row until that row is cleared. It is single-use, hashed in `user_tokens`, and expires after 24 hours (verification) or 1 hour (reset).
+- **Not built yet:** clearing finished outbox rows, HTML templates, unsubscribe and preference settings, bounce handling, and emails for KYC results.
