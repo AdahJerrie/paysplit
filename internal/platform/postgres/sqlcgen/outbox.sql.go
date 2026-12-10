@@ -7,19 +7,17 @@ package sqlcgen
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const claimOutbox = `-- name: ClaimOutbox :one
 UPDATE outbox_messages
    SET status = 'in_flight', attempts = attempts + 1,
-       next_attempt_at = $1::timestamptz
+       next_attempt_at = now() + $1::float8 * interval '1 second'
  WHERE id = (
         SELECT m.id FROM outbox_messages m
          WHERE m.topic = ANY ($2::text[])
            AND m.status IN ('pending', 'in_flight')
-           AND m.next_attempt_at <= $3::timestamptz
+           AND m.next_attempt_at <= now()
          ORDER BY m.next_attempt_at, m.created_at
          LIMIT 1
          FOR UPDATE SKIP LOCKED)
@@ -27,16 +25,16 @@ RETURNING id, topic, idempotency_key, payload, status, attempts, next_attempt_at
 `
 
 type ClaimOutboxParams struct {
-	LeaseUntil pgtype.Timestamptz
-	Topics     []string
-	Now        pgtype.Timestamptz
+	LeaseSeconds float64
+	Topics       []string
 }
 
 // One due message, locked against other workers (SKIP LOCKED) and leased by
 // pushing next_attempt_at forward. A message whose worker died is due again
 // when its lease passes. No row back (pgx.ErrNoRows) means nothing is due.
+// Every time is the database's now(): a worker host's clock never matters.
 func (q *Queries) ClaimOutbox(ctx context.Context, arg ClaimOutboxParams) (OutboxMessage, error) {
-	row := q.db.QueryRow(ctx, claimOutbox, arg.LeaseUntil, arg.Topics, arg.Now)
+	row := q.db.QueryRow(ctx, claimOutbox, arg.LeaseSeconds, arg.Topics)
 	var i OutboxMessage
 	err := row.Scan(
 		&i.ID,
@@ -55,17 +53,12 @@ func (q *Queries) ClaimOutbox(ctx context.Context, arg ClaimOutboxParams) (Outbo
 
 const completeOutbox = `-- name: CompleteOutbox :exec
 UPDATE outbox_messages
-   SET status = 'completed', completed_at = $2
+   SET status = 'completed', completed_at = now()
  WHERE id = $1 AND status = 'in_flight'
 `
 
-type CompleteOutboxParams struct {
-	ID          string
-	CompletedAt pgtype.Timestamptz
-}
-
-func (q *Queries) CompleteOutbox(ctx context.Context, arg CompleteOutboxParams) error {
-	_, err := q.db.Exec(ctx, completeOutbox, arg.ID, arg.CompletedAt)
+func (q *Queries) CompleteOutbox(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, completeOutbox, id)
 	return err
 }
 
@@ -89,18 +82,17 @@ func (q *Queries) EnqueueOutbox(ctx context.Context, arg EnqueueOutboxParams) er
 
 const failOutbox = `-- name: FailOutbox :exec
 UPDATE outbox_messages
-   SET status = 'failed', last_error = $2, completed_at = $3
+   SET status = 'failed', last_error = $2, completed_at = now()
  WHERE id = $1 AND status = 'in_flight'
 `
 
 type FailOutboxParams struct {
-	ID          string
-	LastError   string
-	CompletedAt pgtype.Timestamptz
+	ID        string
+	LastError string
 }
 
 func (q *Queries) FailOutbox(ctx context.Context, arg FailOutboxParams) error {
-	_, err := q.db.Exec(ctx, failOutbox, arg.ID, arg.LastError, arg.CompletedAt)
+	_, err := q.db.Exec(ctx, failOutbox, arg.ID, arg.LastError)
 	return err
 }
 
@@ -128,17 +120,19 @@ func (q *Queries) GetOutboxMessageByKey(ctx context.Context, idempotencyKey stri
 
 const retryOutbox = `-- name: RetryOutbox :exec
 UPDATE outbox_messages
-   SET status = 'pending', next_attempt_at = $2, last_error = $3
- WHERE id = $1 AND status = 'in_flight'
+   SET status = 'pending',
+       next_attempt_at = now() + $1::float8 * interval '1 second',
+       last_error = $2
+ WHERE id = $3 AND status = 'in_flight'
 `
 
 type RetryOutboxParams struct {
-	ID            string
-	NextAttemptAt pgtype.Timestamptz
-	LastError     string
+	DelaySeconds float64
+	LastError    string
+	ID           string
 }
 
 func (q *Queries) RetryOutbox(ctx context.Context, arg RetryOutboxParams) error {
-	_, err := q.db.Exec(ctx, retryOutbox, arg.ID, arg.NextAttemptAt, arg.LastError)
+	_, err := q.db.Exec(ctx, retryOutbox, arg.DelaySeconds, arg.LastError, arg.ID)
 	return err
 }

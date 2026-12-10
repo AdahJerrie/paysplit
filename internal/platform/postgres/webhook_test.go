@@ -381,7 +381,8 @@ func countSent(p *countingProvider) int {
 }
 
 // The queue itself: one claimer wins, a lapsed lease is handed out again, and
-// a finished message cannot be finished twice.
+// a finished message cannot be finished twice. Every time is the database's,
+// so nothing here reads the test machine's clock.
 func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 	w := newWhFixture(t)
 	key := "test:" + w.uuid(t)
@@ -390,18 +391,12 @@ func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 
 	// notification.in_app is a topic nothing else enqueues, so this test owns it.
 	// The database may be shared and the outbox is never cleaned up, so earlier
-	// runs (failed ones too) leave messages behind on the topic. Drain them
-	// through the queue first, so only this test's message is in play.
-	var dbNow time.Time
-	must(t, w.pool.QueryRow(w.ctx, `SELECT now()`).Scan(&dbNow))
-	for {
-		m, ok, err := queue.Claim(w.ctx, topics, dbNow.Add(24*time.Hour), time.Minute)
-		must(t, err)
-		if !ok {
-			break
-		}
-		must(t, queue.Complete(w.ctx, m.ID, dbNow))
-	}
+	// runs (failed ones too) leave messages behind on the topic, possibly still
+	// leased. Close them out directly (open -> completed is a legal move), so
+	// only this test's message is in play.
+	_, err := w.pool.Exec(w.ctx, `UPDATE outbox_messages SET status='completed', completed_at=now()
+	                               WHERE topic='notification.in_app' AND status IN ('pending','in_flight')`)
+	must(t, err)
 	must(t, postgres.RunInTx(w.ctx, w.pool, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		for i := 0; i < 3; i++ { // enqueueing the same key three times is one message
@@ -415,19 +410,14 @@ func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 		t.Fatalf("%d messages for one key", got)
 	}
 
-	// next_attempt_at defaults to the database's now(). Claim against the
-	// database's clock too, so a drifting test machine (common in WSL) cannot
-	// make a freshly enqueued message look like it is not due yet.
-	var now time.Time
-	must(t, w.pool.QueryRow(w.ctx, `SELECT now()`).Scan(&now))
-	now = now.UTC().Add(time.Second)
+	const lease = 3 * time.Second
 	var won atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, ok, err := queue.Claim(w.ctx, topics, now, time.Minute)
+			_, ok, err := queue.Claim(w.ctx, topics, lease)
 			if err != nil {
 				t.Error(err)
 			}
@@ -441,19 +431,33 @@ func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 		t.Fatalf("%d claimers won the same message", won.Load())
 	}
 
-	// Inside the lease: nobody else gets it. After it: it is handed out again.
-	if _, ok, _ := queue.Claim(w.ctx, topics, now.Add(30*time.Second), time.Minute); ok {
+	// Inside the lease nobody else gets it. Once it has lapsed it is handed out again.
+	if _, ok, _ := queue.Claim(w.ctx, topics, lease); ok {
 		t.Fatal("claimed inside the lease")
 	}
-	m, ok, err := queue.Claim(w.ctx, topics, now.Add(2*time.Minute), time.Minute)
+	time.Sleep(lease + 500*time.Millisecond)
+	m, ok, err := queue.Claim(w.ctx, topics, time.Minute)
 	must(t, err)
 	if !ok || m.Attempts != 2 || m.Key != key {
 		t.Fatalf("reclaim %+v ok=%v", m, ok)
 	}
 
-	must(t, queue.Complete(w.ctx, m.ID, now))
-	must(t, queue.Complete(w.ctx, m.ID, now))                    // second finisher: no-op
-	must(t, queue.Retry(w.ctx, m.ID, now, "late retry ignored")) // does not reopen it
+	// A retry makes it due after the delay, and not before.
+	must(t, queue.Retry(w.ctx, m.ID, time.Hour, "later"))
+	if _, ok, _ := queue.Claim(w.ctx, topics, time.Minute); ok {
+		t.Fatal("claimed before its retry delay")
+	}
+	must(t, queue.Retry(w.ctx, m.ID, 0, "no-op: it is pending now, not in flight"))
+	must(t, w.pool.QueryRow(w.ctx, `UPDATE outbox_messages SET next_attempt_at = now() WHERE id=$1 RETURNING 1`, m.ID).Scan(new(int)))
+	m, ok, err = queue.Claim(w.ctx, topics, time.Minute)
+	must(t, err)
+	if !ok || m.Attempts != 3 {
+		t.Fatalf("after retry: %+v ok=%v", m, ok)
+	}
+
+	must(t, queue.Complete(w.ctx, m.ID))
+	must(t, queue.Complete(w.ctx, m.ID))                       // second finisher: no-op
+	must(t, queue.Retry(w.ctx, m.ID, 0, "late retry ignored")) // does not reopen it
 	var status string
 	must(t, w.pool.QueryRow(w.ctx, `SELECT status FROM outbox_messages WHERE id=$1`, m.ID).Scan(&status))
 	if status != "completed" {

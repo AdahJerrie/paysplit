@@ -23,11 +23,11 @@ func NewOutboxQueue(pool *pgxpool.Pool) *OutboxQueue { return &OutboxQueue{q: sq
 
 // Claim is a single UPDATE ... FOR UPDATE SKIP LOCKED, so two workers never
 // get the same message, and a message whose lease ran out is handed out again.
-func (o *OutboxQueue) Claim(ctx context.Context, topics []string, now time.Time, lease time.Duration) (worker.Message, bool, error) {
-	until := now.Add(lease)
-	m, err := o.q.ClaimOutbox(ctx, sqlcgen.ClaimOutboxParams{
-		LeaseUntil: timestamptz(&until), Topics: topics, Now: timestamptz(&now),
-	})
+//
+// Every time (due, lease, retry, completion) is the database's now(), so the
+// worker host's clock is never consulted.
+func (o *OutboxQueue) Claim(ctx context.Context, topics []string, lease time.Duration) (worker.Message, bool, error) {
+	m, err := o.q.ClaimOutbox(ctx, sqlcgen.ClaimOutboxParams{LeaseSeconds: lease.Seconds(), Topics: topics})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return worker.Message{}, false, nil
 	}
@@ -37,16 +37,16 @@ func (o *OutboxQueue) Claim(ctx context.Context, topics []string, now time.Time,
 	return worker.Message{ID: m.ID, Topic: m.Topic, Key: m.IdempotencyKey, Payload: m.Payload, Attempts: int(m.Attempts)}, true, nil
 }
 
-func (o *OutboxQueue) Complete(ctx context.Context, id string, now time.Time) error {
-	return o.q.CompleteOutbox(ctx, sqlcgen.CompleteOutboxParams{ID: id, CompletedAt: timestamptz(&now)})
+func (o *OutboxQueue) Complete(ctx context.Context, id string) error {
+	return o.q.CompleteOutbox(ctx, id)
 }
 
-func (o *OutboxQueue) Retry(ctx context.Context, id string, next time.Time, lastErr string) error {
-	return o.q.RetryOutbox(ctx, sqlcgen.RetryOutboxParams{ID: id, NextAttemptAt: timestamptz(&next), LastError: lastErr})
+func (o *OutboxQueue) Retry(ctx context.Context, id string, delay time.Duration, lastErr string) error {
+	return o.q.RetryOutbox(ctx, sqlcgen.RetryOutboxParams{ID: id, DelaySeconds: delay.Seconds(), LastError: lastErr})
 }
 
-func (o *OutboxQueue) Fail(ctx context.Context, id string, lastErr string, now time.Time) error {
-	return o.q.FailOutbox(ctx, sqlcgen.FailOutboxParams{ID: id, LastError: lastErr, CompletedAt: timestamptz(&now)})
+func (o *OutboxQueue) Fail(ctx context.Context, id string, lastErr string) error {
+	return o.q.FailOutbox(ctx, sqlcgen.FailOutboxParams{ID: id, LastError: lastErr})
 }
 
 // InAppNotifier is worker.Notifier on PostgreSQL (for notifications written

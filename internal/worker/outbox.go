@@ -33,26 +33,28 @@ type Message struct {
 // Queue is the claim side of the outbox. Claim must hand one message to one
 // worker at a time, and may hand out a message again once its lease expires
 // (a worker that crashed mid-send).
+//
+// Every time here is a length of time, never a clock reading: the queue's own
+// clock (the database's now()) stamps leases, retries and completions, so a
+// worker host with a skewed clock cannot make messages due early or late.
 type Queue interface {
-	Claim(ctx context.Context, topics []string, now time.Time, lease time.Duration) (Message, bool, error)
-	Complete(ctx context.Context, id string, now time.Time) error
-	Retry(ctx context.Context, id string, next time.Time, lastErr string) error
-	Fail(ctx context.Context, id string, lastErr string, now time.Time) error
+	Claim(ctx context.Context, topics []string, lease time.Duration) (Message, bool, error)
+	Complete(ctx context.Context, id string) error
+	// Retry makes the message due again after delay.
+	Retry(ctx context.Context, id string, delay time.Duration, lastErr string) error
+	Fail(ctx context.Context, id string, lastErr string) error
 }
 
 // Handler does the work of one message. Return nil when done, an error
 // wrapping ErrPermanent to stop retrying, any other error to retry later.
 type Handler func(ctx context.Context, m Message) error
 
-type Clock interface{ Now() time.Time }
-
 // Worker claims messages and runs their handlers.
 type Worker struct {
 	Queue       Queue
 	Handlers    map[string]Handler // by topic; only these topics are claimed
-	Clock       Clock
-	Lease       time.Duration // default 2m
-	MaxAttempts int           // default 6
+	Lease       time.Duration      // default 2m
+	MaxAttempts int                // default 6
 }
 
 // Backoff is 30s doubling per attempt, capped at 15 minutes.
@@ -84,19 +86,18 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	if max == 0 {
 		max = 6
 	}
-	now := w.Clock.Now()
-	m, ok, err := w.Queue.Claim(ctx, w.topics(), now, lease)
+	m, ok, err := w.Queue.Claim(ctx, w.topics(), lease)
 	if err != nil || !ok {
 		return false, err
 	}
 	herr := w.Handlers[m.Topic](ctx, m)
 	switch {
 	case herr == nil:
-		return true, w.Queue.Complete(ctx, m.ID, w.Clock.Now())
+		return true, w.Queue.Complete(ctx, m.ID)
 	case errors.Is(herr, ErrPermanent) || m.Attempts >= max:
-		return true, w.Queue.Fail(ctx, m.ID, herr.Error(), w.Clock.Now())
+		return true, w.Queue.Fail(ctx, m.ID, herr.Error())
 	default:
-		return true, w.Queue.Retry(ctx, m.ID, w.Clock.Now().Add(Backoff(m.Attempts)), herr.Error())
+		return true, w.Queue.Retry(ctx, m.ID, Backoff(m.Attempts), herr.Error())
 	}
 }
 

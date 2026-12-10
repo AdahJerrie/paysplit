@@ -27,9 +27,18 @@ var payday = time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
 // fakeQueue holds claimed state like the Postgres queue: a claimed message is
 // invisible until completed, retried, or its lease expires.
 type fakeQueue struct {
-	mu   sync.Mutex
-	msgs []*qmsg
+	mu    sync.Mutex
+	msgs  []*qmsg
+	clock *fixedClock // the queue's own clock, like the database's now()
 }
+
+func (q *fakeQueue) now() time.Time {
+	if q.clock == nil {
+		return payday
+	}
+	return q.clock.Now()
+}
+
 type qmsg struct {
 	worker.Message
 	status string
@@ -42,9 +51,10 @@ func (q *fakeQueue) add(m split.OutboxMessage) {
 	q.msgs = append(q.msgs, &qmsg{Message: worker.Message{ID: m.Key, Topic: m.Topic, Key: m.Key, Payload: m.Payload}, status: "pending"})
 }
 
-func (q *fakeQueue) Claim(_ context.Context, topics []string, now time.Time, lease time.Duration) (worker.Message, bool, error) {
+func (q *fakeQueue) Claim(_ context.Context, topics []string, lease time.Duration) (worker.Message, bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	now := q.now()
 	for _, m := range q.msgs {
 		topicOK := false
 		for _, t := range topics {
@@ -67,16 +77,16 @@ func (q *fakeQueue) get(id string) *qmsg {
 	}
 	return nil
 }
-func (q *fakeQueue) Complete(_ context.Context, id string, _ time.Time) error {
+func (q *fakeQueue) Complete(_ context.Context, id string) error {
 	q.get(id).status = "completed"
 	return nil
 }
-func (q *fakeQueue) Retry(_ context.Context, id string, next time.Time, e string) error {
+func (q *fakeQueue) Retry(_ context.Context, id string, delay time.Duration, e string) error {
 	m := q.get(id)
-	m.status, m.next, m.err = "pending", next, e
+	m.status, m.next, m.err = "pending", q.now().Add(delay), e
 	return nil
 }
-func (q *fakeQueue) Fail(_ context.Context, id string, e string, _ time.Time) error {
+func (q *fakeQueue) Fail(_ context.Context, id string, e string) error {
 	m := q.get(id)
 	m.status, m.err = "failed", e
 	return nil
@@ -160,7 +170,7 @@ func newRig(t *testing.T, res worker.BeneficiaryResolver) rig {
 	if _, err := svc.Execute(context.Background(), "credit-1", rules, split.TriggerAutomatic); err != nil {
 		t.Fatal(err)
 	}
-	q := &fakeQueue{}
+	q := &fakeQueue{clock: clock}
 	for _, m := range db.Outbox {
 		if m.Topic == split.TopicTransfer {
 			q.add(m)
@@ -170,7 +180,7 @@ func newRig(t *testing.T, res worker.BeneficiaryResolver) rig {
 	n := &notes{}
 	h := &worker.TransferHandler{Payments: prov, Beneficiaries: res, Settler: svc, Notifier: n}
 	return rig{db: db, svc: svc, q: q, prov: prov, clock: clock, notes: n,
-		w: &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{split.TopicTransfer: h.Handle}, Clock: clock, MaxAttempts: 3}}
+		w: &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{split.TopicTransfer: h.Handle}, MaxAttempts: 3}}
 }
 
 func (r rig) tick(t *testing.T, advance time.Duration) bool {
@@ -314,7 +324,7 @@ func TestDuplicateOutboxProcessingNeverDoublePays(t *testing.T) {
 	ctx := context.Background()
 	m := worker.Message{}
 	r.clock.t = payday
-	claimed, ok, _ := r.q.Claim(ctx, []string{split.TopicTransfer}, payday, 2*time.Minute)
+	claimed, ok, _ := r.q.Claim(ctx, []string{split.TopicTransfer}, 2*time.Minute)
 	if !ok {
 		t.Fatal("no claim")
 	}
@@ -376,9 +386,8 @@ func TestMessageFailsAfterMaxAttemptsLeavingLinePending(t *testing.T) {
 func TestBadPayloadIsPermanent(t *testing.T) {
 	q := &fakeQueue{}
 	q.add(split.OutboxMessage{Topic: split.TopicTransfer, Key: "k", Payload: []byte("{")})
-	clock := &fixedClock{payday}
 	h := &worker.TransferHandler{}
-	w := &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{split.TopicTransfer: h.Handle}, Clock: clock}
+	w := &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{split.TopicTransfer: h.Handle}}
 	if _, err := w.ProcessOne(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +408,7 @@ func TestBackoff(t *testing.T) {
 func TestOnlyHandledTopicsAreClaimed(t *testing.T) {
 	q := &fakeQueue{}
 	q.add(split.OutboxMessage{Topic: split.TopicEmail, Key: "e", Payload: []byte("{}")})
-	w := &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{}, Clock: &fixedClock{payday}}
+	w := &worker.Worker{Queue: q, Handlers: map[string]worker.Handler{}}
 	found, err := w.ProcessOne(context.Background())
 	if found || err != nil || q.msgs[0].status != "pending" {
 		t.Fatalf("found %v err %v status %s", found, err, q.msgs[0].status)
