@@ -599,7 +599,7 @@ func TestExecutionHistoryIsNeverErased(t *testing.T) {
 		{"edit credit amount", `UPDATE salary_credits SET amount_kobo = 1 WHERE id = $1`, []any{credit.ID}},
 		{"delete execution", `DELETE FROM split_executions WHERE id = $1`, []any{exec.ID}},
 		{"delete line", `DELETE FROM execution_lines WHERE id = $1`, []any{line.ID}},
-		{"truncate lines", `TRUNCATE execution_lines`, nil},
+		{"truncate lines", `TRUNCATE execution_lines, reconciliation_issues`, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
