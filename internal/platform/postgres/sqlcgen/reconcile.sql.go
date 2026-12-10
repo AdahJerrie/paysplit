@@ -137,6 +137,7 @@ SELECT i.event_id, split_part(i.event_id, ':', 2)::text AS reference
   FROM webhook_inbox i
  WHERE i.provider = 'monnify'
    AND i.event_type = 'REVERSED_DISBURSEMENT'
+   AND i.status = 'ignored'
    AND NOT EXISTS (
         SELECT 1 FROM reconciliation_issues r
          WHERE r.kind = 'reversed_disbursement'
@@ -150,8 +151,9 @@ type ListUnreportedReversalsRow struct {
 	Reference string
 }
 
-// REVERSED_DISBURSEMENT webhooks (kept in the inbox as ignored) that have no
-// issue yet. The event id is '<event type>:<our reference>'.
+// REVERSED_DISBURSEMENT webhooks stored as ignored (from before reversals were
+// handled) that have no issue yet. Handled ones are 'processed' and are not
+// listed. The event id is '<event type>:<our reference>'.
 func (q *Queries) ListUnreportedReversals(ctx context.Context, rowLimit int32) ([]ListUnreportedReversalsRow, error) {
 	rows, err := q.db.Query(ctx, listUnreportedReversals, rowLimit)
 	if err != nil {

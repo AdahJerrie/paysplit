@@ -10,9 +10,11 @@
 //   - the provider says successful or failed: settle the line (the same
 //     idempotent path the webhook uses, so racing a webhook is safe);
 //   - the provider says pending: leave it, and after StuckAfter raise an issue;
+//   - the provider says the transfer was reversed (paid, then taken back): book
+//     the reversal, which returns the money to the salary account (FR-27);
 //   - the provider has no record and our send message has failed for good: the
 //     money never left, so fail the line and return it to the salary account;
-//   - anything else (no record but we believe we handed it over, a reversal, a
+//   - anything else (no record but we believe we handed it over, a
 //     contradiction): record an issue for a person. Never guess, never re-send.
 //
 // An answer the provider did not give clearly is never turned into "failed".
@@ -33,10 +35,11 @@ import (
 type IssueKind string
 
 const (
-	IssueStuckPending         IssueKind = "transfer_stuck_pending"
-	IssueUnknownToProvider    IssueKind = "unknown_to_provider"
-	IssueConflictingOutcome   IssueKind = "conflicting_outcome"
-	IssueReversedByProvider   IssueKind = "reversed_by_provider"
+	IssueStuckPending       IssueKind = "transfer_stuck_pending"
+	IssueUnknownToProvider  IssueKind = "unknown_to_provider"
+	IssueConflictingOutcome IssueKind = "conflicting_outcome"
+	// IssueReversedDisbursement is a REVERSED_DISBURSEMENT webhook that was
+	// stored as ignored before reversals were handled. Nothing was booked for it.
 	IssueReversedDisbursement IssueKind = "reversed_disbursement"
 )
 
@@ -69,7 +72,7 @@ type PendingLine struct {
 	Message MessageStatus
 }
 
-// Reversal is a REVERSED_DISBURSEMENT webhook we have not yet reported.
+// Reversal is an ignored REVERSED_DISBURSEMENT webhook we have not yet reported.
 type Reversal struct{ EventID, Reference string }
 
 // Store is what the sweep reads and writes. Ages come from the database's
@@ -116,6 +119,7 @@ type Report struct {
 	Checked       int // lines asked about
 	Confirmed     int // settled as successful
 	Failed        int // settled as failed on the provider's word
+	Reversed      int // settled as reversed on the provider's word
 	FailedUnsent  int // settled as failed because the provider never had it
 	StillPending  int // provider says pending
 	Skipped       int // left alone (not our turn, or no clear answer)
@@ -161,7 +165,7 @@ func (r *Reconciler) Sweep(ctx context.Context) (Report, error) {
 		rep.ReversalsSeen++
 		if err := r.raise(ctx, &rep, Issue{
 			Kind: IssueReversedDisbursement, Reference: rv.Reference,
-			Detail: "REVERSED_DISBURSEMENT webhook received; ledger entries need a decision (FR-27)",
+			Detail: "REVERSED_DISBURSEMENT webhook was stored as ignored before reversals were handled; check that the books reflect it",
 		}); err != nil {
 			fail(err)
 		}
@@ -209,10 +213,12 @@ func (r *Reconciler) check(ctx context.Context, rep *Report, l PendingLine, stuc
 		return r.notFound(ctx, rep, l, unsent)
 
 	case errors.Is(err, payment.ErrReversed):
-		return r.raise(ctx, rep, Issue{
-			Kind: IssueReversedByProvider, Reference: l.Reference, LineID: l.LineID,
-			Detail: "provider reports this transfer as reversed; ledger entries need a decision (FR-27)",
-		})
+		// Paid and taken back. For a pending line settlement books both steps.
+		applied, err := r.settle(ctx, rep, l, split.OutcomeReversed)
+		if applied {
+			rep.Reversed++
+		}
+		return err
 
 	default:
 		// No clear answer (network, 5xx, unfamiliar reply): do nothing now,

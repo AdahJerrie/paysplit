@@ -170,8 +170,12 @@ func TestSweepDecisions(t *testing.T) {
 		{"not found and no message at all", line("a", old, ""), errs(payment.ErrNotFound),
 			"", reconcile.IssueUnknownToProvider, false, nil},
 
-		{"provider says reversed", line("a", old, reconcile.MessageCompleted), errs(fmt.Errorf("monnify: %w", payment.ErrReversed)),
-			"", reconcile.IssueReversedByProvider, false, nil},
+		{"provider says reversed: book the reversal", line("a", old, reconcile.MessageCompleted), errs(fmt.Errorf("monnify: %w", payment.ErrReversed)),
+			"ps_a:reversed", "", false, func(t *testing.T, r reconcile.Report) {
+				if r.Reversed != 1 {
+					t.Fatalf("%+v", r)
+				}
+			}},
 
 		{"no clear answer: do nothing", line("a", old, reconcile.MessageFailed), errs(errors.New("timeout")),
 			"", "", true, func(t *testing.T, r reconcile.Report) {
@@ -429,7 +433,6 @@ func TestSweepLeavesMoneyInFlightWhenUnsure(t *testing.T) {
 		"timeout":              {reconcile.MessageFailed, errs(errors.New("timeout"))},
 		"worker still sending": {reconcile.MessagePending, errs(payment.ErrNotFound)},
 		"handed over, unknown": {reconcile.MessageCompleted, errs(payment.ErrNotFound)},
-		"reported as reversed": {reconcile.MessageCompleted, errs(payment.ErrReversed)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, db, _ := realRig(t, 2*time.Hour, tc.msg, tc.ans)
@@ -438,5 +441,23 @@ func TestSweepLeavesMoneyInFlightWhenUnsure(t *testing.T) {
 				t.Fatalf("line %s in-flight %d", db.Lines[0].Status, db.Balance("inflight-1"))
 			}
 		})
+	}
+}
+
+// The provider paid and took it back while the books still show the transfer
+// in flight: the sweep books both steps and the money returns to salary.
+func TestSweepBooksAReversalReportedByTheProvider(t *testing.T) {
+	r, db, _ := realRig(t, 2*time.Hour, reconcile.MessageCompleted, errs(fmt.Errorf("monnify: %w", payment.ErrReversed)))
+	for i := 0; i < 2; i++ {
+		rep, err := r.Sweep(context.Background())
+		if err != nil || (i == 0 && rep.Reversed != 1) || (i == 1 && rep.Checked != 0) {
+			t.Fatalf("sweep %d: %v %+v", i, err, rep)
+		}
+	}
+	if db.Lines[0].Status != split.LineReversed || db.Balance("inflight-1") != 0 || db.Balance("salary-1") != 600_000*naira {
+		t.Fatalf("line %s in-flight %d salary %d", db.Lines[0].Status, db.Balance("inflight-1"), db.Balance("salary-1"))
+	}
+	if db.Balance("psp") != -600_000*naira {
+		t.Fatalf("psp %d", db.Balance("psp"))
 	}
 }
