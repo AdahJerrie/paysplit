@@ -95,3 +95,34 @@ func TestCookieSecureDefaultsOnAndOnlyFalseTurnsItOff(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailSettingsComeAsAGroup(t *testing.T) {
+	full := map[string]string{"RESEND_API_KEY": " re_x\r", "EMAIL_FROM": "PaySplit <noreply@example.com>", "APP_BASE_URL": "https://app.example.com/ "}
+	c, err := config.Load(env(full))
+	if err != nil || !c.EmailEnabled() || c.ResendAPIKey != "re_x" || c.AppBaseURL != "https://app.example.com" {
+		t.Fatalf("full: %+v %v", c, err)
+	}
+	if c, err := config.Load(env(nil)); err != nil || c.EmailEnabled() {
+		t.Fatalf("none: %+v %v", c, err)
+	}
+	for _, drop := range []string{"RESEND_API_KEY", "EMAIL_FROM", "APP_BASE_URL"} {
+		m := map[string]string{}
+		for k, v := range full {
+			if k != drop {
+				m[k] = v
+			}
+		}
+		if _, err := config.Load(env(m)); err == nil || !strings.Contains(err.Error(), drop) {
+			t.Errorf("without %s: %v", drop, err)
+		}
+	}
+	for name, m := range map[string]map[string]string{
+		"bad from": {"RESEND_API_KEY": "re_SECRETVALUE", "EMAIL_FROM": "not an address", "APP_BASE_URL": "https://a.example"},
+		"bad url":  {"RESEND_API_KEY": "re_SECRETVALUE", "EMAIL_FROM": "a@b.co", "APP_BASE_URL": "app.example.com"},
+	} {
+		_, err := config.Load(env(m))
+		if err == nil || strings.Contains(err.Error(), "re_SECRETVALUE") || strings.Contains(err.Error(), "not an address") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

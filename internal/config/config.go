@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/mail"
 	"net/url"
 	"sort"
 	"strconv"
@@ -24,9 +25,18 @@ type Config struct {
 	MonnifySourceAccount string
 	MonnifyContractCode  string // optional until reserved accounts are created by the app
 
+	// Email is optional as a group: set all three or none. With none, email
+	// jobs stay pending in the outbox.
+	ResendAPIKey string
+	EmailFrom    string
+	AppBaseURL   string // the web app's address, no trailing slash
+
 	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
 	CookieSecure bool
 }
+
+// EmailEnabled reports whether the email settings were given.
+func (c Config) EmailEnabled() bool { return c.ResendAPIKey != "" }
 
 // clean removes spaces, tabs and \r\n around a value. Values pasted into a
 // dashboard or a Windows-edited .env often carry them, and a stray \r in an API
@@ -52,6 +62,22 @@ func Load(getenv func(string) string) (Config, error) {
 		MonnifySourceAccount: need("MONNIFY_SOURCE_ACCOUNT"),
 		MonnifyContractCode:  clean(getenv("MONNIFY_CONTRACT_CODE")),
 		Port:                 clean(getenv("PORT")),
+	}
+	c.ResendAPIKey = clean(getenv("RESEND_API_KEY"))
+	c.EmailFrom = clean(getenv("EMAIL_FROM"))
+	c.AppBaseURL = strings.TrimRight(clean(getenv("APP_BASE_URL")), "/")
+	if c.ResendAPIKey != "" || c.EmailFrom != "" || c.AppBaseURL != "" {
+		for name, v := range map[string]string{"RESEND_API_KEY": c.ResendAPIKey, "EMAIL_FROM": c.EmailFrom, "APP_BASE_URL": c.AppBaseURL} {
+			if v == "" {
+				problems = append(problems, name+" is required when email is configured")
+			}
+		}
+		if _, err := mail.ParseAddress(c.EmailFrom); c.EmailFrom != "" && err != nil {
+			problems = append(problems, "EMAIL_FROM must be an address such as PaySplit <noreply@yourdomain>")
+		}
+		if u, err := url.Parse(c.AppBaseURL); c.AppBaseURL != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "") {
+			problems = append(problems, "APP_BASE_URL must be an http(s) URL")
+		}
 	}
 	c.CookieSecure = true
 	switch strings.ToLower(clean(getenv("COOKIE_SECURE"))) {
