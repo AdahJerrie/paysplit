@@ -16,6 +16,10 @@ var (
 	// ErrRejected means the provider refused the transfer for good and moved
 	// no money (bad account, invalid request). Nothing was sent.
 	ErrRejected = errors.New("provider rejected the transfer")
+	// ErrReversed means the provider says a transfer was reversed: the money
+	// went out and came back. What that does to the books is a decision for
+	// reconciliation, never something an adapter or a retry loop may settle.
+	ErrReversed = errors.New("provider reversed the transfer")
 )
 
 // State is what the provider says about one transfer.

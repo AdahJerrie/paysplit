@@ -353,6 +353,9 @@ func TestTransferStatusMapping(t *testing.T) {
 			if tc.err != (err != nil) || (err == nil && st.State != tc.want) {
 				t.Fatalf("%+v %v", st, err)
 			}
+			if got := errors.Is(err, payment.ErrReversed); got != (tc.raw == "REVERSED") {
+				t.Fatalf("ErrReversed = %v for %q (%v)", got, tc.raw, err)
+			}
 			if err == nil && st.Detail != strings.ToUpper(tc.raw) {
 				t.Fatalf("detail %q", st.Detail)
 			}

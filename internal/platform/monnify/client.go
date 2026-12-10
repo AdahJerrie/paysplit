@@ -336,7 +336,7 @@ func mapStatus(raw string) (payment.State, error) {
 		"PENDING_BATCH_AUTHORIZATION", "OTP_EMAIL_DISPATCH_FAILED":
 		return payment.StatePending, nil
 	case "REVERSED":
-		return "", errors.New("monnify: transfer was reversed; needs reconciliation")
+		return "", fmt.Errorf("monnify: %w; needs reconciliation", payment.ErrReversed)
 	default:
 		return "", fmt.Errorf("monnify: unsupported transfer status %q", s)
 	}
