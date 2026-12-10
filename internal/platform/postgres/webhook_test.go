@@ -38,10 +38,10 @@ type whFixture struct {
 	bank  allocation.Rule
 }
 
-func newWhFixture(t *testing.T) whFixture {
+func newWhFixture(t *testing.T) *whFixture {
 	t.Helper()
 	f := newSvcFixture(t)
-	w := whFixture{svcFixture: f}
+	w := &whFixture{svcFixture: f}
 	w.bank = f.toBank(t, 1, 100_000)
 	w.rules = []allocation.Rule{w.bank, f.toWallet(t, 2, f.savings, 200_000)}
 	p, err := monnify.NewParser(whSecret)
@@ -162,8 +162,10 @@ func TestWebhookConfirmedPayout(t *testing.T) {
 	must(t, err)
 
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
-	if got := w.bal(t, w.psp) - pspBefore; got != 100_000*100 {
-		t.Fatalf("PSP clearing moved by %d kobo, want the transfer amount", got)
+	// PSP clearing is a debit-normal asset: the pay-in raised it, and confirming
+	// the payout credits it, so it falls by exactly the transfer amount.
+	if got := w.bal(t, w.psp) - pspBefore; got != -100_000*100 {
+		t.Fatalf("PSP clearing moved by %d kobo, want -%d (the transfer amount)", got, 100_000*100)
 	}
 	line, err := w.q.GetExecutionLineByTransferReference(w.ctx, ref)
 	must(t, err)
@@ -399,7 +401,12 @@ func TestOutboxQueueClaimsOnceAndReclaimsExpiredLease(t *testing.T) {
 
 	queue := postgres.NewOutboxQueue(w.pool)
 	topics := []string{"notification.in_app"}
-	now := time.Now().UTC()
+	// next_attempt_at defaults to the database's now(). Claim against the
+	// database's clock too, so a drifting test machine (common in WSL) cannot
+	// make a freshly enqueued message look like it is not due yet.
+	var now time.Time
+	must(t, w.pool.QueryRow(w.ctx, `SELECT now()`).Scan(&now))
+	now = now.UTC().Add(time.Second)
 	var won atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
