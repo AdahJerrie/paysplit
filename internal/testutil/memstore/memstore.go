@@ -266,6 +266,21 @@ func (t *Tx) SetLineStatus(_ context.Context, id string, to split.LineStatus, at
 	return false, split.ErrLineNotFound
 }
 
+// ReverseLine moves a successful line to reversed, keeping its completion time.
+func (t *Tx) ReverseLine(_ context.Context, id string) (bool, error) {
+	for i, l := range t.db.Lines {
+		if l.ID != id {
+			continue
+		}
+		if l.Status != split.LineSuccessful {
+			return false, nil
+		}
+		t.db.Lines[i].Status = split.LineReversed
+		return true, nil
+	}
+	return false, split.ErrLineNotFound
+}
+
 func (t *Tx) SetExecutionStatus(_ context.Context, id string, to split.Status, at time.Time) (bool, error) {
 	e, ok := t.db.Executions[id]
 	if !ok {

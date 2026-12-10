@@ -92,6 +92,33 @@ func TestFailedPayoutRestoresSalaryWithoutEditingHistory(t *testing.T) {
 	}
 }
 
+// A payout that was confirmed and then reversed by the provider leaves the
+// books where they started, with all three journals still in the history.
+func TestReversedPayoutRestoresSalaryAndPSPWithoutEditingHistory(t *testing.T) {
+	t.Parallel()
+	start, _ := StartPayout("salary", "flight", 5_000)
+	confirm, _ := ConfirmPayout("flight", "psp", 5_000)
+	rev, err := ReversePayout("psp", "salary", 5_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(rev); err != nil {
+		t.Fatal(err)
+	}
+	all := append(append(append([]Posting{}, start...), confirm...), rev...)
+	if len(all) != 6 {
+		t.Fatalf("history must only grow, got %d postings", len(all))
+	}
+	// The salary account started with 10_000 of liability before the payout.
+	pre, _ := PayIn("psp", "salary", 10_000)
+	sal, _ := Balance(NormalLiability, filter(append(pre, all...), "salary"))
+	fly, _ := Balance(NormalLiability, filter(all, "flight"))
+	psp, _ := Balance(NormalAsset, filter(append(pre, all...), "psp"))
+	if sal != 10_000 || fly != 0 || psp != 10_000 {
+		t.Fatalf("salary %d flight %d psp %d", sal, fly, psp)
+	}
+}
+
 func TestRejectsUnbalancedAndNonIntegerShape(t *testing.T) {
 	t.Parallel()
 	err := Validate([]Posting{

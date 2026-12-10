@@ -15,7 +15,7 @@ var allStatuses = []split.Status{
 }
 
 var allLineStatuses = []split.LineStatus{
-	split.LinePending, split.LineSuccessful, split.LineFailed, split.LineSkippedInsufficientFunds,
+	split.LinePending, split.LineSuccessful, split.LineFailed, split.LineSkippedInsufficientFunds, split.LineReversed,
 }
 
 func TestCanTransition(t *testing.T) {
@@ -90,6 +90,14 @@ func TestCanTransitionLine(t *testing.T) {
 		{"failed replay is a no-op", split.LineFailed, split.LineFailed, nil},
 		{"skipped replay is a no-op", split.LineSkippedInsufficientFunds, split.LineSkippedInsufficientFunds, nil},
 
+		{"successful can be reversed by the provider", split.LineSuccessful, split.LineReversed, nil},
+		{"reversed replay is a no-op", split.LineReversed, split.LineReversed, nil},
+		{"pending cannot jump to reversed", split.LinePending, split.LineReversed, split.ErrIllegalTransition},
+		{"failed cannot be reversed", split.LineFailed, split.LineReversed, split.ErrFinalState},
+		{"skipped cannot be reversed", split.LineSkippedInsufficientFunds, split.LineReversed, split.ErrFinalState},
+		{"reversed cannot become successful again", split.LineReversed, split.LineSuccessful, split.ErrFinalState},
+		{"reversed cannot become failed", split.LineReversed, split.LineFailed, split.ErrFinalState},
+		{"reversed cannot revert to pending", split.LineReversed, split.LinePending, split.ErrFinalState},
 		{"successful cannot revert to pending", split.LineSuccessful, split.LinePending, split.ErrFinalState},
 		{"failed cannot revert to pending", split.LineFailed, split.LinePending, split.ErrFinalState},
 		{"skipped cannot revert to pending", split.LineSkippedInsufficientFunds, split.LinePending, split.ErrFinalState},
@@ -119,6 +127,10 @@ func TestFinalLineStatusNeverRegresses(t *testing.T) {
 		for _, to := range allLineStatuses {
 			err := split.CanTransitionLine(from, to)
 			switch {
+			case from == split.LineSuccessful && to == split.LineReversed:
+				if err != nil { // the one move out of a final line status
+					t.Errorf("successful -> reversed must be allowed, got %v", err)
+				}
 			case to == from && err != nil:
 				t.Errorf("%s -> %s should be a no-op, got %v", from, to, err)
 			case to != from && !errors.Is(err, split.ErrFinalState):
@@ -150,6 +162,7 @@ func TestDeriveStatus(t *testing.T) {
 		s = split.LineSuccessful
 		f = split.LineFailed
 		k = split.LineSkippedInsufficientFunds
+		r = split.LineReversed
 	)
 	tests := []struct {
 		name  string
@@ -163,6 +176,9 @@ func TestDeriveStatus(t *testing.T) {
 		{"failed and skipped", []split.LineStatus{f, k}, split.StatusFailed},
 		{"one skipped", []split.LineStatus{s, s, k}, split.StatusPartiallyCompleted},
 		{"one failed", []split.LineStatus{s, f}, split.StatusPartiallyCompleted},
+		{"reversed counts as not successful", []split.LineStatus{s, r}, split.StatusPartiallyCompleted},
+		{"all reversed", []split.LineStatus{r, r}, split.StatusFailed},
+		{"pending beats reversed", []split.LineStatus{r, p}, split.StatusPending},
 		{"only pending", []split.LineStatus{p}, split.StatusPending},
 		{"pending beats success", []split.LineStatus{s, p}, split.StatusPending},
 		{"pending beats failure", []split.LineStatus{f, k, p}, split.StatusPending},

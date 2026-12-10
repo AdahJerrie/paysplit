@@ -8,6 +8,7 @@ import (
 
 	"paysplit/internal/allocation"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/memstore"
 )
 
 func motherRef(t *testing.T) string {
@@ -224,4 +225,151 @@ func TestSettleClosesExecutionOnLastLine(t *testing.T) {
 	}
 	// The failed ₦50k came back to salary; the confirmed ₦100k left the books.
 	e.conserved(t, 500_000*naira)
+}
+
+func TestSettleReversedAfterConfirmedReturnsMoneyWithNewJournal(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	salary, _, _, _ := e.balances()
+	psp, journals := e.db.Balance("psp"), len(e.db.Journals)
+
+	got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed)
+	if err != nil || !got.Applied {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got.ExecutionStatus != split.StatusSuccessful {
+		t.Fatalf("a final execution status must not change: %s", got.ExecutionStatus)
+	}
+	s2, f2, _, _ := e.balances()
+	if s2 != salary+100_000*naira || f2 != 0 {
+		t.Fatalf("salary %d->%d in-flight %d", salary, s2, f2)
+	}
+	if e.db.Balance("psp") != psp-100_000*naira { // PSP clearing is a debit-normal asset: a debit lowers the credit-positive balance
+		t.Fatalf("psp %d -> %d", psp, e.db.Balance("psp"))
+	}
+	if len(e.db.Journals) != journals+1 {
+		t.Fatalf("%d journals, want %d (one new)", len(e.db.Journals), journals+1)
+	}
+	e.conserved(t, 600_000*naira)
+	for _, l := range e.db.Lines {
+		if l.RuleID == "mother" && (l.Status != split.LineReversed || l.CompletedAt == nil) {
+			t.Fatalf("line %+v", l)
+		}
+	}
+	var told, mailed bool
+	for _, n := range e.db.Notes {
+		told = told || n.Kind == split.NotifyTransferReversed
+	}
+	for _, m := range e.db.Outbox {
+		mailed = mailed || (m.Topic == split.TopicEmail && len(m.Key) >= 23 && m.Key[:23] == "email:transfer_reversed")
+	}
+	if !told || !mailed {
+		t.Fatalf("user must be told: in-app %v email %v", told, mailed)
+	}
+}
+
+func TestSettleReversedBeforeConfirmedIsConfirmThenReverse(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed)
+	if err != nil || !got.Applied {
+		t.Fatalf("%+v %v", got, err)
+	}
+	key, _ := split.LineIdempotencyKey("credit-1", "mother")
+	for _, ev := range []split.JournalEvent{split.EventPayoutStarted, split.EventPayoutConfirmed, split.EventPayoutReversed} {
+		if _, ok := e.db.Journals[key+":"+string(ev)]; !ok {
+			t.Fatalf("missing %s journal", ev)
+		}
+	}
+	// The wallet line succeeded, the transfer came back: partially completed.
+	if got.ExecutionStatus != split.StatusPartiallyCompleted {
+		t.Fatalf("execution %s", got.ExecutionStatus)
+	}
+	e.conserved(t, 600_000*naira)
+	if e.db.Balance("psp") != -600_000*naira {
+		t.Fatalf("psp %d", e.db.Balance("psp"))
+	}
+}
+
+func TestSettleReversalIsIdempotentAndLateConfirmationIsANoOp(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); err != nil {
+		t.Fatal(err)
+	}
+	journals, notes, outbox := len(e.db.Journals), len(e.db.Notes), len(e.db.Outbox)
+	s, f, a, b := e.balances()
+	for _, o := range []split.Outcome{split.OutcomeReversed, split.OutcomeConfirmed, split.OutcomeReversed} {
+		again, err := e.svc.SettleTransfer(ctx, motherRef(t), o)
+		if err != nil || again.Applied {
+			t.Fatalf("%s: %+v %v", o, again, err)
+		}
+	}
+	if len(e.db.Journals) != journals || len(e.db.Notes) != notes || len(e.db.Outbox) != outbox {
+		t.Fatal("a repeat wrote something")
+	}
+	if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 {
+		t.Fatal("a repeat moved money")
+	}
+}
+
+func TestSettleReversalContradictions(t *testing.T) {
+	ctx := context.Background()
+	t.Run("a failed transfer cannot be reversed", func(t *testing.T) {
+		e := executed(t)
+		if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeFailed); err != nil {
+			t.Fatal(err)
+		}
+		s, f, a, b := e.balances()
+		if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); !errors.Is(err, split.ErrConflictingOutcome) {
+			t.Fatalf("got %v", err)
+		}
+		if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 {
+			t.Fatal("a refused reversal moved money")
+		}
+	})
+	t.Run("a reversed transfer cannot be failed", func(t *testing.T) {
+		e := executed(t)
+		if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeFailed); !errors.Is(err, split.ErrConflictingOutcome) {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
+// A failed journal part-way through a pending-line reversal must leave nothing
+// behind: neither the confirmation nor the reversal.
+func TestSettleReversalIsAllOrNothing(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	journals := len(e.db.Journals)
+	n := 0
+	e.db.FailPost = func(int) error {
+		n++
+		if n == 2 {
+			return memstore.ErrInjected
+		}
+		return nil
+	}
+	if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); err == nil {
+		t.Fatal("want the injected failure")
+	}
+	e.db.FailPost = nil
+	if len(e.db.Journals) != journals {
+		t.Fatalf("%d journals, want %d", len(e.db.Journals), journals)
+	}
+	for _, l := range e.db.Lines {
+		if l.RuleID == "mother" && l.Status != split.LinePending {
+			t.Fatalf("line left as %s", l.Status)
+		}
+	}
+	// And it still settles cleanly afterwards.
+	if got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); err != nil || !got.Applied {
+		t.Fatalf("%+v %v", got, err)
+	}
 }

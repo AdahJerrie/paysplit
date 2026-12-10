@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"paysplit/internal/ledger"
 	"paysplit/internal/money"
@@ -21,6 +22,8 @@ type Outcome string
 const (
 	OutcomeConfirmed Outcome = "confirmed"
 	OutcomeFailed    Outcome = "failed"
+	// OutcomeReversed: the provider took back money it had paid (FR-27).
+	OutcomeReversed Outcome = "reversed"
 )
 
 // Settlement reports what SettleTransfer did.
@@ -49,16 +52,19 @@ func (s *Service) SettleTransfer(ctx context.Context, reference string, outcome 
 //   - confirmed: line pending -> successful; journal in-flight -> PSP clearing.
 //   - failed: line pending -> failed; reversing journal in-flight -> salary;
 //     the user is told in app and by email.
+//   - reversed: the provider paid and then took the money back. A successful
+//     line becomes reversed and a new journal returns the money (PSP clearing ->
+//     salary). A line still pending is first confirmed in the same transaction
+//     and then reversed, so a reversal that overtakes its success event ends in
+//     the same books and history as the right order would. The user is told.
 //
-// In both cases the execution status is re-derived from all its lines.
-// Settlement is idempotent: the same answer twice changes nothing.
+// In every case the execution status is re-derived while it is still pending
+// (a final execution status never changes). Settlement is idempotent: the same
+// answer twice changes nothing, and a late "confirmed" for a line that was
+// already reversed is a no-op because the line did pass through successful.
 func (s *Service) SettleTransferIn(ctx context.Context, tx Tx, reference string, outcome Outcome) (Settlement, error) {
-	var want LineStatus
 	switch outcome {
-	case OutcomeConfirmed:
-		want = LineSuccessful
-	case OutcomeFailed:
-		want = LineFailed
+	case OutcomeConfirmed, OutcomeFailed, OutcomeReversed:
 	default:
 		return Settlement{}, fmt.Errorf("unknown outcome %q", outcome)
 	}
@@ -78,11 +84,36 @@ func (s *Service) SettleTransferIn(ctx context.Context, tx Tx, reference string,
 		return Settlement{}, err
 	}
 
-	if line.Status != LinePending {
-		if line.Status == want {
-			return Settlement{LineID: line.ID, ExecutionStatus: exec.Status}, nil
+	// What does this answer mean for a line in its current state?
+	var proceed bool
+	switch outcome {
+	case OutcomeConfirmed:
+		switch line.Status {
+		case LinePending:
+			proceed = true
+		case LineSuccessful, LineReversed: // already confirmed (and maybe reversed since)
+		default:
+			return Settlement{}, conflict(line, outcome)
 		}
-		return Settlement{}, fmt.Errorf("%w: line %s is %s, provider says %s", ErrConflictingOutcome, line.ID, line.Status, outcome)
+	case OutcomeFailed:
+		switch line.Status {
+		case LinePending:
+			proceed = true
+		case LineFailed:
+		default:
+			return Settlement{}, conflict(line, outcome)
+		}
+	case OutcomeReversed:
+		switch line.Status {
+		case LinePending, LineSuccessful:
+			proceed = true
+		case LineReversed:
+		default:
+			return Settlement{}, conflict(line, outcome)
+		}
+	}
+	if !proceed {
+		return Settlement{LineID: line.ID, ExecutionStatus: exec.Status}, nil
 	}
 
 	credit, err := tx.Credit(ctx, exec.CreditID)
@@ -93,38 +124,23 @@ func (s *Service) SettleTransferIn(ctx context.Context, tx Tx, reference string,
 	if err != nil {
 		return Settlement{}, err
 	}
-	var (
-		postings []ledger.Posting
-		event    JournalEvent
-	)
-	if outcome == OutcomeConfirmed {
-		psp, err := tx.PSPAccount(ctx)
-		if err != nil {
-			return Settlement{}, err
-		}
-		postings, err = ledger.ConfirmPayout(acct.InFlight, psp, line.Requested)
-		if err != nil {
-			return Settlement{}, err
-		}
-		event = EventPayoutConfirmed
-	} else {
-		postings, err = ledger.FailPayout(acct.InFlight, acct.Salary, line.Requested)
-		if err != nil {
-			return Settlement{}, err
-		}
-		event = EventPayoutFailed
-	}
-	if err := tx.PostJournal(ctx, line.IdempotencyKey+":"+string(event), event, postings); err != nil {
-		return Settlement{}, err
-	}
-
 	now := s.clock.Now()
-	changed, err := tx.SetLineStatus(ctx, line.ID, want, now)
+
+	switch outcome {
+	case OutcomeConfirmed:
+		err = s.confirm(ctx, tx, line, acct, now)
+	case OutcomeFailed:
+		err = s.fail(ctx, tx, line, acct, now)
+	case OutcomeReversed:
+		if line.Status == LinePending {
+			err = s.confirm(ctx, tx, line, acct, now)
+		}
+		if err == nil {
+			err = s.reverse(ctx, tx, line, acct)
+		}
+	}
 	if err != nil {
 		return Settlement{}, err
-	}
-	if !changed {
-		return Settlement{}, fmt.Errorf("line %s changed while its execution was locked", line.ID)
 	}
 
 	statuses, err := tx.LineStatuses(ctx, exec.ID)
@@ -143,12 +159,101 @@ func (s *Service) SettleTransferIn(ctx context.Context, tx Tx, reference string,
 		derived = exec.Status
 	}
 
-	if outcome == OutcomeFailed {
-		if err := s.alertFailedTransfer(ctx, tx, credit.UserID, exec.ID, line); err != nil {
-			return Settlement{}, err
-		}
+	switch outcome {
+	case OutcomeFailed:
+		err = s.alertFailedTransfer(ctx, tx, credit.UserID, exec.ID, line)
+	case OutcomeReversed:
+		err = s.alertReversedTransfer(ctx, tx, credit.UserID, exec.ID, line)
+	}
+	if err != nil {
+		return Settlement{}, err
 	}
 	return Settlement{LineID: line.ID, Applied: true, ExecutionStatus: derived}, nil
+}
+
+func conflict(l LineRecord, o Outcome) error {
+	return fmt.Errorf("%w: line %s is %s, provider says %s", ErrConflictingOutcome, l.ID, l.Status, o)
+}
+
+// confirm: in-flight -> PSP clearing, line pending -> successful.
+func (s *Service) confirm(ctx context.Context, tx Tx, l LineRecord, acct Accounts, at time.Time) error {
+	psp, err := tx.PSPAccount(ctx)
+	if err != nil {
+		return err
+	}
+	postings, err := ledger.ConfirmPayout(acct.InFlight, psp, l.Requested)
+	if err != nil {
+		return err
+	}
+	if err := tx.PostJournal(ctx, l.IdempotencyKey+":"+string(EventPayoutConfirmed), EventPayoutConfirmed, postings); err != nil {
+		return err
+	}
+	return s.setStatus(ctx, tx, l, LineSuccessful, at)
+}
+
+// fail: in-flight -> salary, line pending -> failed.
+func (s *Service) fail(ctx context.Context, tx Tx, l LineRecord, acct Accounts, at time.Time) error {
+	postings, err := ledger.FailPayout(acct.InFlight, acct.Salary, l.Requested)
+	if err != nil {
+		return err
+	}
+	if err := tx.PostJournal(ctx, l.IdempotencyKey+":"+string(EventPayoutFailed), EventPayoutFailed, postings); err != nil {
+		return err
+	}
+	return s.setStatus(ctx, tx, l, LineFailed, at)
+}
+
+// reverse: PSP clearing -> salary, line successful -> reversed. The earlier
+// journals stay as they are; this one is added beside them.
+func (s *Service) reverse(ctx context.Context, tx Tx, l LineRecord, acct Accounts) error {
+	psp, err := tx.PSPAccount(ctx)
+	if err != nil {
+		return err
+	}
+	postings, err := ledger.ReversePayout(psp, acct.Salary, l.Requested)
+	if err != nil {
+		return err
+	}
+	if err := tx.PostJournal(ctx, l.IdempotencyKey+":"+string(EventPayoutReversed), EventPayoutReversed, postings); err != nil {
+		return err
+	}
+	changed, err := tx.ReverseLine(ctx, l.ID)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return fmt.Errorf("line %s changed while its execution was locked", l.ID)
+	}
+	return nil
+}
+
+func (s *Service) setStatus(ctx context.Context, tx Tx, l LineRecord, to LineStatus, at time.Time) error {
+	changed, err := tx.SetLineStatus(ctx, l.ID, to, at)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return fmt.Errorf("line %s changed while its execution was locked", l.ID)
+	}
+	return nil
+}
+
+func (s *Service) alertReversedTransfer(ctx context.Context, tx Tx, userID, execID string, l LineRecord) error {
+	err := tx.Notify(ctx, Notification{
+		UserID: userID, Kind: NotifyTransferReversed, Title: "Transfer reversed",
+		Body:     fmt.Sprintf("A transfer of ₦%s was reversed by the payment provider and returned to your salary account.", money.FormatNaira(l.Requested)),
+		Metadata: map[string]any{"execution_id": execID, "line_id": l.ID},
+	})
+	if err != nil {
+		return err
+	}
+	job, err := json.Marshal(EmailJob{Template: "transfer_reversed", UserID: userID, Data: map[string]any{
+		"execution_id": execID, "line_id": l.ID, "amount_kobo": int64(l.Requested),
+	}})
+	if err != nil {
+		return err
+	}
+	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail, Key: "email:transfer_reversed:" + l.ID, Payload: job})
 }
 
 func (s *Service) alertFailedTransfer(ctx context.Context, tx Tx, userID, execID string, l LineRecord) error {

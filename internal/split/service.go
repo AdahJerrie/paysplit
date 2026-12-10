@@ -42,6 +42,7 @@ const (
 	EventPayoutStarted    JournalEvent = "payout_started"
 	EventPayoutConfirmed  JournalEvent = "payout_confirmed"
 	EventPayoutFailed     JournalEvent = "payout_failed"
+	EventPayoutReversed   JournalEvent = "payout_reversed"
 )
 
 // Outbox topics. A message is committed in the same transaction as the work
@@ -58,6 +59,7 @@ const (
 	NotifyInsufficientFunds = "insufficient_funds"
 	NotifyTransferRetrying  = "transfer_retrying"
 	NotifyTransferFailed    = "transfer_failed"
+	NotifyTransferReversed  = "transfer_reversed"
 )
 
 // OutboxMessage is work to do after the transaction commits. Key makes the
@@ -188,6 +190,9 @@ type Tx interface {
 	// when the line was no longer pending (compare-and-set).
 	SetLineStatus(ctx context.Context, lineID string, to LineStatus, at time.Time) (changed bool, err error)
 	SetExecutionStatus(ctx context.Context, id string, to Status, at time.Time) (changed bool, err error)
+	// ReverseLine moves a successful line to reversed. changed is false when
+	// the line was not successful (compare-and-set). Its completion time is kept.
+	ReverseLine(ctx context.Context, lineID string) (changed bool, err error)
 }
 
 // Service turns one settled credit into one execution.

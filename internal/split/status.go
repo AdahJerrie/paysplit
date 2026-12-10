@@ -33,9 +33,13 @@ const (
 type LineStatus string
 
 const (
-	LinePending                  LineStatus = "pending"
-	LineSuccessful               LineStatus = "successful"
-	LineFailed                   LineStatus = "failed"
+	LinePending    LineStatus = "pending"
+	LineSuccessful LineStatus = "successful"
+	LineFailed     LineStatus = "failed"
+	// LineReversed: the provider paid the transfer and then took it back. It is
+	// reached only from successful, and the money is returned to the salary
+	// account by a new journal (FR-27).
+	LineReversed                 LineStatus = "reversed"
 	LineSkippedInsufficientFunds LineStatus = "skipped_insufficient_funds"
 )
 
@@ -52,7 +56,7 @@ func (s Status) IsFinal() bool { return s.Valid() && s != StatusPending }
 
 func (s LineStatus) Valid() bool {
 	switch s {
-	case LinePending, LineSuccessful, LineFailed, LineSkippedInsufficientFunds:
+	case LinePending, LineSuccessful, LineFailed, LineSkippedInsufficientFunds, LineReversed:
 		return true
 	}
 	return false
@@ -85,6 +89,10 @@ func CanTransition(from, to Status) error {
 //
 // Failed is final: a retry keeps the line pending until the provider gives a
 // final answer, so it is recorded as an attempt, not as a status change.
+//
+// The one move out of a final status is successful -> reversed: a provider can
+// take back money it paid, and that is a new fact with its own ledger entries,
+// not a regression. Reversed itself is final.
 func CanTransitionLine(from, to LineStatus) error {
 	if !from.Valid() || !to.Valid() {
 		return fmt.Errorf("%w: %q -> %q", ErrInvalidStatus, from, to)
@@ -92,10 +100,13 @@ func CanTransitionLine(from, to LineStatus) error {
 	if from == to {
 		return nil
 	}
+	if from == LineSuccessful && to == LineReversed {
+		return nil
+	}
 	if from.IsFinal() {
 		return fmt.Errorf("%w: %s -> %s", ErrFinalState, from, to)
 	}
-	if to == LineSkippedInsufficientFunds {
+	if to == LineSkippedInsufficientFunds || to == LineReversed { // reversed needs a successful line first
 		return fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, from, to)
 	}
 	return nil
@@ -109,7 +120,7 @@ func CanTransitionLine(from, to LineStatus) error {
 //   - No line successful: Failed.
 //   - Otherwise: Partially Completed.
 //
-// A skipped or failed line is simply "not successful".
+// A skipped, failed or reversed line is simply "not successful".
 func DeriveStatus(lines []LineStatus) (Status, error) {
 	pending, successful := 0, 0
 	for _, l := range lines {
@@ -118,7 +129,7 @@ func DeriveStatus(lines []LineStatus) (Status, error) {
 			pending++
 		case LineSuccessful:
 			successful++
-		case LineFailed, LineSkippedInsufficientFunds:
+		case LineFailed, LineSkippedInsufficientFunds, LineReversed:
 		default:
 			return "", fmt.Errorf("%w: line %q", ErrInvalidStatus, l)
 		}

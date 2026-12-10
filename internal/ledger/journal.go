@@ -140,6 +140,13 @@ func FailPayout(inFlightAccount, salaryAccount string, amount money.Kobo) ([]Pos
 	return pair(inFlightAccount, salaryAccount, amount)
 }
 
+// ReversePayout books money the provider returned after a confirmed payout:
+// the PSP clearing asset rises again and the user's salary liability is
+// restored. It is a new journal beside the confirmation, never an edit of it.
+func ReversePayout(pspAccount, salaryAccount string, amount money.Kobo) ([]Posting, error) {
+	return pair(pspAccount, salaryAccount, amount)
+}
+
 // WalletToSalary moves a wallet liability back to the salary liability.
 func WalletToSalary(walletAccount, salaryAccount string, amount money.Kobo) ([]Posting, error) {
 	return pair(walletAccount, salaryAccount, amount)
