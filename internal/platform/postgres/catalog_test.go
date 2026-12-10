@@ -1,0 +1,318 @@
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"paysplit/internal/access"
+	"paysplit/internal/allocation"
+	"paysplit/internal/audit"
+	"paysplit/internal/catalog"
+	"paysplit/internal/identity"
+	"paysplit/internal/kyc"
+	"paysplit/internal/money"
+	"paysplit/internal/platform/monnify"
+	"paysplit/internal/platform/postgres"
+	"paysplit/internal/secret"
+	"paysplit/internal/split"
+	"paysplit/internal/webhook"
+	"paysplit/internal/worker"
+)
+
+type catFixture struct {
+	kycFixture
+	svc      *catalog.Service
+	cipher   *secret.Cipher
+	resolver *postgres.BeneficiaryResolver
+	rules    *postgres.ActiveRulesSource
+}
+
+func newCatFixture(t *testing.T) catFixture {
+	f := newKYCFixture(t)
+	c, err := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	must(t, err)
+	auditor := access.StoreAuditor{Store: f.st}
+	return catFixture{kycFixture: f, cipher: c,
+		svc: &catalog.Service{Store: postgres.NewCatalogStore(f.pool), Cipher: c,
+			Guard: access.Guard{KYC: f.tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor}},
+		resolver: postgres.NewBeneficiaryResolver(f.pool, c), rules: postgres.NewActiveRulesSource(f.pool)}
+}
+
+func (f catFixture) approved(t *testing.T) identity.Principal {
+	uid := f.newUser(t)
+	f.pass(t, uid, kyc.StepIdentity, "")
+	f.pass(t, uid, kyc.StepLiveness, "")
+	return identity.Principal{UserID: uid, SessionID: "s", EmailVerified: true}
+}
+
+func (f catFixture) unapproved(t *testing.T) identity.Principal {
+	return identity.Principal{UserID: f.newUser(t), SessionID: "s", EmailVerified: true}
+}
+
+func (f catFixture) wallet(t *testing.T, p identity.Principal, name string) catalog.Wallet {
+	w, err := f.svc.CreateWallet(f.ctx, p, catalog.WalletInput{Name: name, Category: catalog.WalletSavings})
+	must(t, err)
+	return w
+}
+
+func (f catFixture) ben(t *testing.T, p identity.Principal, name string) catalog.Beneficiary {
+	b, err := f.svc.CreateBeneficiary(f.ctx, p, catalog.BeneficiaryInput{Name: name, Category: catalog.BenFamily,
+		BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789", AccountName: "ADA OBI"})
+	must(t, err)
+	return b
+}
+
+func (f catFixture) rule(t *testing.T, p identity.Principal, in catalog.RuleInput) catalog.Rule {
+	r, err := f.svc.CreateRule(f.ctx, p, in)
+	must(t, err)
+	return r
+}
+
+const koboPerNaira = int64(100)
+
+func TestCatalogEndToEndOnPostgres(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	uid := p.UserID
+
+	w := f.wallet(t, p, "Savings")
+	b := f.ben(t, p, "Mama")
+	if b.MaskedAccount() != "******6789" {
+		t.Fatal(b.MaskedAccount())
+	}
+	var stored string
+	must(t, f.pool.QueryRow(f.ctx, `SELECT account_number_enc FROM beneficiaries WHERE id=$1`, b.ID).Scan(&stored))
+	if stored == "" || stored == "0123456789" {
+		t.Fatalf("the number is stored as %q", stored)
+	}
+
+	rb := f.rule(t, p, catalog.RuleInput{Name: "Mama", DestinationType: allocation.DestinationBeneficiary, DestinationID: b.ID,
+		Method: allocation.MethodFixed, Amount: 100_000 * koboPerNaira, Priority: 1})
+	rw := f.rule(t, p, catalog.RuleInput{Name: "Savings", DestinationType: allocation.DestinationWallet, DestinationID: w.ID,
+		Method: allocation.MethodFixed, Amount: 200_000 * koboPerNaira, Priority: 2})
+
+	// Drafts are not live.
+	if got, err := f.rules.ActiveRules(f.ctx, uid); err != nil || len(got) != 0 {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, r := range []catalog.Rule{rb, rw} {
+		if _, err := f.svc.ActivateRule(f.ctx, p, r.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err := f.rules.ActiveRules(f.ctx, uid)
+	must(t, err)
+	if len(live) != 2 || live[0].ID != rb.ID || live[0].DestinationLabel != "Mama" || live[0].DestinationType != allocation.DestinationBeneficiary ||
+		live[1].ID != rw.ID || live[1].DestinationLabel != "Savings" || live[1].Amount != money.Kobo(200_000*koboPerNaira) {
+		t.Fatalf("%+v", live)
+	}
+
+	// The transfer path can read the real account number; nothing else can.
+	d, err := f.resolver.Resolve(f.ctx, uid, b.ID)
+	must(t, err)
+	if d.AccountNumber != "0123456789" || d.BankCode != "058" || d.AccountName != "ADA OBI" {
+		t.Fatalf("%+v", d)
+	}
+	if _, err := f.resolver.Resolve(f.ctx, f.newUser(t), b.ID); !errors.Is(err, worker.ErrNoBeneficiary) {
+		t.Fatalf("another user must not resolve it: %v", err)
+	}
+	if _, err := f.resolver.Resolve(f.ctx, uid, f.uuid(t)); !errors.Is(err, worker.ErrNoBeneficiary) {
+		t.Fatalf("%v", err)
+	}
+	wrong := postgres.NewBeneficiaryResolver(f.pool, mustCipher(t, "ffffffffffffffffffffffffffffffff"))
+	if _, err := wrong.Resolve(f.ctx, uid, b.ID); err == nil || errors.Is(err, worker.ErrNoBeneficiary) {
+		t.Fatalf("a wrong key is an error that needs a person, not 'no beneficiary': %v", err)
+	}
+
+	// A salary arrives: the webhook splits it by these rules.
+	salary, err := postgres.CreateUserAccount(f.ctx, f.pool, uid, postgres.AccountSalary)
+	must(t, err)
+	inFlight, err := postgres.CreateUserAccount(f.ctx, f.pool, uid, postgres.AccountInFlight)
+	must(t, err)
+	_, err = postgres.PSPAccountID(f.ctx, f.pool)
+	must(t, err)
+	parser, err := monnify.NewParser(whSecret)
+	must(t, err)
+	clock := fixedNow(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
+	wh := webhook.NewService(parser, postgres.NewWebhookStore(f.pool), f.rules,
+		split.NewService(postgres.NewSplitStore(f.pool), clock), clock).WithEligibility(f.tracker)
+	body := []byte(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":"` + uid + `"},"transactionReference":"MNFY|` + f.uuid(t) + `","paymentStatus":"PAID","amountPaid":"600000.00"}}`)
+	res, err := wh.Handle(f.ctx, body, monnify.Sign(whSecret, body))
+	must(t, err)
+	if res.ExecutionID == "" {
+		t.Fatalf("%+v", res)
+	}
+	for acct, want := range map[string]int64{salary: 300_000, inFlight: 100_000, w.ID: 200_000} {
+		got, err := postgres.AccountBalance(f.ctx, f.pool, acct)
+		must(t, err)
+		if got != money.Kobo(want*koboPerNaira) {
+			t.Fatalf("account %s: %d", acct, got)
+		}
+	}
+	views, err := f.svc.ListWallets(f.ctx, p)
+	must(t, err)
+	if len(views) != 1 || views[0].Balance != money.Kobo(200_000*koboPerNaira) {
+		t.Fatalf("%+v", views)
+	}
+
+	// The wallet holds money and a rule points at it, so it cannot be deleted.
+	var ce *catalog.ConflictError
+	if err := f.svc.DeleteWallet(f.ctx, p, w.ID); !errors.As(err, &ce) {
+		t.Fatalf("%v", err)
+	}
+	// The beneficiary has a transfer in flight and a rule.
+	if err := f.svc.DeleteBeneficiary(f.ctx, p, b.ID); !errors.As(err, &ce) {
+		t.Fatalf("%v", err)
+	}
+	if err := f.svc.DeleteRule(f.ctx, p, rb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteBeneficiary(f.ctx, p, b.ID); !errors.As(err, &ce) || ce.Reason != "a transfer to this beneficiary is still in progress" {
+		t.Fatalf("a pending transfer blocks deletion: %v", err)
+	}
+	// The line is still sendable after the rule is gone.
+	if _, err := f.resolver.Resolve(f.ctx, uid, b.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, a := range []string{"beneficiary_added", "rule_created", "rule_activated", "rule_deleted"} {
+		if n := f.count(t, `SELECT count(*) FROM audit_log WHERE actor_id=$1 AND action=$2`, uid, a); n == 0 {
+			t.Fatalf("no %s event", a)
+		}
+	}
+}
+
+func mustCipher(t *testing.T, key string) *secret.Cipher {
+	c, err := secret.New([]byte(key))
+	must(t, err)
+	return c
+}
+
+func TestCatalogOwnershipAndKYCOnPostgres(t *testing.T) {
+	f := newCatFixture(t)
+	owner, thief := f.approved(t), f.approved(t)
+	w := f.wallet(t, owner, "Mine")
+	b := f.ben(t, owner, "Mine")
+	r := f.rule(t, owner, catalog.RuleInput{Name: "r", DestinationType: allocation.DestinationWallet, DestinationID: w.ID,
+		Method: allocation.MethodFixed, Amount: 100, Priority: 1})
+
+	// Every route to someone else's thing looks like "not found".
+	if _, err := f.svc.UpdateWallet(f.ctx, thief, w.ID, catalog.WalletInput{Name: "x", Category: catalog.WalletRent}); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if err := f.svc.DeleteBeneficiary(f.ctx, thief, b.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := f.svc.ActivateRule(f.ctx, thief, r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := f.svc.CreateRule(f.ctx, thief, catalog.RuleInput{Name: "steal", DestinationType: allocation.DestinationWallet, DestinationID: w.ID,
+		Method: allocation.MethodFixed, Amount: 1, Priority: 1}); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if n := f.count(t, `SELECT count(*) FROM audit_log WHERE actor_id=$1 AND action=$2`, thief.UserID, access.AuditDeniedOwnership); n != 4 {
+		t.Fatalf("%d ownership denials audited, want 4", n)
+	}
+
+	// The database refuses what the service would: a rule on another user's wallet.
+	_, err := f.pool.Exec(f.ctx, `INSERT INTO split_rules (user_id, name, wallet_id, method, amount_kobo, priority) VALUES ($1,'x',$2,'fixed',1,1)`, thief.UserID, w.ID)
+	wantConstraint(t, err, "23503", "split_rules_wallet_owner_fkey")
+
+	// An unapproved user may configure, but not activate (direct service call, no UI involved).
+	u := f.unapproved(t)
+	uw := f.wallet(t, u, "Pot")
+	ur := f.rule(t, u, catalog.RuleInput{Name: "r", DestinationType: allocation.DestinationWallet, DestinationID: uw.ID,
+		Method: allocation.MethodFixed, Amount: 100, Priority: 1})
+	var ke *access.KYCRequiredError
+	if _, err := f.svc.ActivateRule(f.ctx, u, ur.ID); !errors.As(err, &ke) || ke.Status != kyc.NotStarted {
+		t.Fatalf("%v", err)
+	}
+	if live, _ := f.rules.ActiveRules(f.ctx, u.UserID); len(live) != 0 {
+		t.Fatal("an unapproved user's rule went live")
+	}
+}
+
+// Two simultaneous activations that together exceed 100% must not both succeed.
+func TestCatalogConcurrentActivationsRespectTheLimit(t *testing.T) {
+	f := newCatFixture(t)
+	for round := 0; round < 5; round++ {
+		p := f.approved(t)
+		var ids []string
+		for i, name := range []string{"A", "B"} {
+			w := f.wallet(t, p, name)
+			r := f.rule(t, p, catalog.RuleInput{Name: name, DestinationType: allocation.DestinationWallet, DestinationID: w.ID,
+				Method: allocation.MethodPercentage, BPS: 6000, Priority: i + 1})
+			ids = append(ids, r.ID)
+		}
+		var wg sync.WaitGroup
+		results := make(chan error, 2)
+		for _, id := range ids {
+			wg.Add(1)
+			go func(id string) {
+				defer wg.Done()
+				_, err := f.svc.ActivateRule(context.Background(), p, id)
+				results <- err
+			}(id)
+		}
+		wg.Wait()
+		close(results)
+		ok, refused := 0, 0
+		for err := range results {
+			var ce *catalog.ConflictError
+			switch {
+			case err == nil:
+				ok++
+			case errors.As(err, &ce):
+				refused++
+			default:
+				t.Fatal(err)
+			}
+		}
+		if ok != 1 || refused != 1 {
+			t.Fatalf("round %d: %d activated, %d refused; two 60%% rules must not both go live", round, ok, refused)
+		}
+		if live, _ := f.rules.ActiveRules(f.ctx, p.UserID); len(live) != 1 {
+			t.Fatalf("round %d: %d live rules", round, len(live))
+		}
+	}
+}
+
+func TestCatalogTablesRefuseWhatTheyShould(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	w := f.wallet(t, p, "Pot")
+	b := f.ben(t, p, "Mama")
+	r := f.rule(t, p, catalog.RuleInput{Name: "r", DestinationType: allocation.DestinationWallet, DestinationID: w.ID,
+		Method: allocation.MethodFixed, Amount: 100, Priority: 1})
+	tests := []struct {
+		name, sql string
+		args      []any
+		code, con string
+	}{
+		{"delete a wallet", `DELETE FROM wallets WHERE id=$1`, []any{w.ID}, "23001", ""},
+		{"delete a beneficiary", `DELETE FROM beneficiaries WHERE id=$1`, []any{b.ID}, "23001", ""},
+		{"delete a rule", `DELETE FROM split_rules WHERE id=$1`, []any{r.ID}, "23001", ""},
+		{"store a plain account number", `UPDATE beneficiaries SET account_number_enc='0123456789' WHERE id=$1`, []any{b.ID}, "23514", "beneficiaries_account_number_enc_check"},
+		{"move a wallet to another user", `UPDATE wallets SET user_id=$2 WHERE id=$1`, []any{w.ID, f.uuid(t)}, "23514", "catalog_identity_immutable"},
+		{"un-delete", `UPDATE split_rules SET deleted_at=NULL WHERE id=$1`, []any{r.ID}, "", ""},
+	}
+	for _, tc := range tests[:5] {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := f.pool.Exec(f.ctx, tc.sql, tc.args...)
+			if err == nil {
+				t.Fatal("must be refused")
+			}
+			if tc.con != "" {
+				wantConstraint(t, err, tc.code, tc.con)
+			}
+		})
+	}
+	// Deleting through the service sets deleted_at once; it cannot be cleared.
+	must(t, f.svc.DeleteRule(f.ctx, p, r.ID))
+	if _, err := f.pool.Exec(f.ctx, tests[5].sql, tests[5].args...); err == nil {
+		t.Fatal("a deleted row must stay deleted")
+	}
+}
