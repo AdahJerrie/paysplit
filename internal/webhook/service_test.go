@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -377,12 +378,140 @@ func TestUnsupportedEventsAreRecordedAndIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	journals := len(e.db.Journals)
-	body := disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))
-	if _, err := e.send(body); err != nil {
+	if _, err := e.send([]byte(`{"eventType":"SOMETHING_NEW","eventData":{}}`)); err != nil {
 		t.Fatal(err)
 	}
-	row := e.db.Inbox["monnify|REVERSED_DISBURSEMENT:"+transferRef("mother")]
-	if row.Status != webhook.InboxIgnored || row.Note == "" || len(e.db.Journals) != journals {
-		t.Fatalf("%+v", row)
+	for k, row := range e.db.Inbox {
+		if strings.HasPrefix(k, "monnify|SOMETHING_NEW:") && (row.Status != webhook.InboxIgnored || row.Note == "" || len(e.db.Journals) != journals) {
+			t.Fatalf("%s %+v", k, row)
+		}
+	}
+}
+
+func motherLine(t *testing.T, e env) memstore.Line {
+	t.Helper()
+	for _, l := range e.db.Lines {
+		if l.RuleID == "mother" {
+			return l
+		}
+	}
+	t.Fatal("no mother line")
+	return memstore.Line{}
+}
+
+func hasNote(e env, kind string) bool {
+	for _, n := range e.db.Notes {
+		if n.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// FR-27: a reversal after success is a new journal and a new line status; the
+// earlier journals and the execution's final status are not touched.
+func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
+	e := newEnv(t, rules())
+	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.db.Balance("psp"); got != -500_000*naira {
+		t.Fatalf("psp after payout %d", got)
+	}
+	journals := len(e.db.Journals)
+
+	res, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother")))
+	if err != nil || res.Duplicate {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(e.db.Journals) != journals+1 {
+		t.Fatalf("%d journals, want one more than %d", len(e.db.Journals), journals)
+	}
+	if got := e.db.Balance("salary-1"); got != 400_000*naira {
+		t.Fatalf("salary %d", got)
+	}
+	if got := e.db.Balance("psp"); got != -600_000*naira || e.db.Balance("inflight-1") != 0 {
+		t.Fatalf("psp %d in-flight %d", got, e.db.Balance("inflight-1"))
+	}
+	if l := motherLine(t, e); l.Status != split.LineReversed || l.CompletedAt == nil {
+		t.Fatalf("line %+v", l)
+	}
+	if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusSuccessful {
+		t.Fatalf("a final execution status must not change, got %s", got)
+	}
+	if !hasNote(e, split.NotifyTransferReversed) {
+		t.Fatal("the user was not told")
+	}
+	if got := e.db.Inbox["monnify|REVERSED_DISBURSEMENT:"+transferRef("mother")].Status; got != webhook.InboxProcessed {
+		t.Fatalf("inbox %s", got)
+	}
+
+	// A replay, and the late success event, change nothing.
+	for _, ev := range []string{"REVERSED_DISBURSEMENT", "SUCCESSFUL_DISBURSEMENT"} {
+		res, err := e.send(disbursement(ev, transferRef("mother")))
+		if err != nil || (ev == "REVERSED_DISBURSEMENT" && !res.Duplicate) {
+			t.Fatalf("%s: %+v %v", ev, res, err)
+		}
+		if len(e.db.Journals) != journals+1 {
+			t.Fatalf("%s wrote a journal", ev)
+		}
+	}
+	// A failure after a reversal contradicts it and is refused.
+	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); !errors.Is(err, split.ErrConflictingOutcome) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A reversal can overtake the success event. The books and history end up the
+// same as in the right order: confirmed, then reversed.
+func TestReversalBeforeSuccessEventIsConfirmThenReverse(t *testing.T) {
+	e := newEnv(t, rules())
+	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := split.LineIdempotencyKey("credit-MNFY|1", "mother")
+	for _, suffix := range []string{":payout_confirmed", ":payout_reversed"} {
+		if _, ok := e.db.Journals[key+suffix]; !ok {
+			t.Fatalf("missing journal %s", suffix)
+		}
+	}
+	if e.db.Balance("salary-1") != 400_000*naira || e.db.Balance("psp") != -600_000*naira || e.db.Balance("inflight-1") != 0 {
+		t.Fatalf("salary %d psp %d in-flight %d", e.db.Balance("salary-1"), e.db.Balance("psp"), e.db.Balance("inflight-1"))
+	}
+	if motherLine(t, e).Status != split.LineReversed {
+		t.Fatalf("line %s", motherLine(t, e).Status)
+	}
+	// The wallet line succeeded and the transfer did not stay paid.
+	if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusPartiallyCompleted {
+		t.Fatalf("execution %s", got)
+	}
+	journals := len(e.db.Journals)
+	if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+		t.Fatalf("a late success event must be a no-op, got %v", err)
+	}
+	if len(e.db.Journals) != journals {
+		t.Fatal("the late success event wrote a journal")
+	}
+}
+
+func TestReversalOfAFailedTransferIsRefused(t *testing.T) {
+	e := newEnv(t, rules())
+	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); !errors.Is(err, split.ErrConflictingOutcome) {
+		t.Fatalf("got %v", err)
+	}
+	if e.db.Balance("salary-1") != 400_000*naira {
+		t.Fatalf("salary %d", e.db.Balance("salary-1"))
 	}
 }

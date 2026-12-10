@@ -125,15 +125,29 @@ func TestReconcileStoreIssuesAreRecordedOncePerKindAndReference(t *testing.T) {
 	}
 }
 
-// A REVERSED_DISBURSEMENT webhook is kept in the inbox as ignored. The store
-// finds it once, and not again after it has been reported.
-func TestReversalWebhooksAreReportedOnce(t *testing.T) {
+// A REVERSED_DISBURSEMENT webhook stored as ignored (from before reversals
+// were handled) is found once, and not again after it has been reported. One
+// that was handled (processed) is never listed.
+func TestIgnoredReversalWebhooksAreReportedOnce(t *testing.T) {
 	w := newWhFixture(t)
 	ref := "ps_" + strings.ReplaceAll(w.uuid(t), "-", "")[:32]
-	body := disb("REVERSED_DISBURSEMENT", ref)
-	_, err := w.wh.Handle(w.ctx, body, signed(body))
+	_, err := w.pool.Exec(w.ctx, `INSERT INTO webhook_inbox (provider, event_id, event_type, payload, status, processed_at)
+		VALUES ('monnify', $1, 'REVERSED_DISBURSEMENT', '{}', 'ignored', now())`, "REVERSED_DISBURSEMENT:"+ref)
+	must(t, err)
+	handledRef := "ps_" + strings.ReplaceAll(w.uuid(t), "-", "")[:32]
+	_, err = w.pool.Exec(w.ctx, `INSERT INTO webhook_inbox (provider, event_id, event_type, payload, status, processed_at)
+		VALUES ('monnify', $1, 'REVERSED_DISBURSEMENT', '{}', 'processed', now())`, "REVERSED_DISBURSEMENT:"+handledRef)
 	must(t, err)
 	s := postgres.NewReconcileStore(w.pool)
+	if revs, err := s.UnreportedReversals(w.ctx, 1000); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, r := range revs {
+			if r.Reference == handledRef {
+				t.Fatal("a handled reversal was listed")
+			}
+		}
+	}
 
 	has := func() bool {
 		revs, err := s.UnreportedReversals(w.ctx, 1000)

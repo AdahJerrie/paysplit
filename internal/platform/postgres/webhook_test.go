@@ -230,6 +230,127 @@ func TestWebhookFailedPayoutReverses(t *testing.T) {
 	}
 }
 
+// (d) FR-27: the provider paid and later took the money back. The books get a
+// new payout_reversed journal (PSP clearing -> salary); the confirmed journal
+// and the line's history stay. Replays change nothing.
+func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
+	w := newWhFixture(t)
+	txRef := "MNFY|" + w.uuid(t)
+	_, err := w.send(w.payInBody(txRef, "600000.00"))
+	must(t, err)
+	ref := w.transferRef(t, w.creditID(t, txRef))
+	_, err = w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	must(t, err)
+	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
+	pspBefore := w.bal(t, w.psp)
+
+	_, err = w.send(disb("REVERSED_DISBURSEMENT", ref))
+	must(t, err)
+
+	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+	// A debit to the PSP asset: it falls by the transfer amount again.
+	if got := w.bal(t, w.psp) - pspBefore; got != 100_000*100 {
+		t.Fatalf("PSP clearing moved by %d kobo, want +%d", got, 100_000*100)
+	}
+	line, err := w.q.GetExecutionLineByTransferReference(w.ctx, ref)
+	must(t, err)
+	if line.Status != "reversed" || !line.CompletedAt.Valid {
+		t.Fatalf("line %+v", line)
+	}
+	exec, err := w.q.GetExecution(w.ctx, line.ExecutionID)
+	must(t, err)
+	if exec.Status != "successful" {
+		t.Fatalf("a final execution status must not change, got %s", exec.Status)
+	}
+	for ev, want := range map[string]int{"payout_started": 1, "payout_confirmed": 1, "payout_reversed": 1, "payout_failed": 0} {
+		if got := w.count(t, `SELECT count(*) FROM journals WHERE reference=$1`, line.IdempotencyKey+":"+ev); got != want {
+			t.Fatalf("%d %s journals, want %d", got, ev, want)
+		}
+	}
+	if got := w.count(t, `SELECT count(*) FROM in_app_notifications WHERE user_id=$1 AND kind='transfer_reversed'`, w.user); got != 1 {
+		t.Fatalf("%d transfer_reversed notifications", got)
+	}
+	if got := w.count(t, `SELECT count(*) FROM outbox_messages WHERE idempotency_key=$1 AND topic='email.send'`, "email:transfer_reversed:"+line.ID); got != 1 {
+		t.Fatalf("%d transfer_reversed emails", got)
+	}
+
+	// Replay, and a late success after the reversal: both change nothing.
+	r, err := w.send(disb("REVERSED_DISBURSEMENT", ref))
+	must(t, err)
+	if !r.Duplicate {
+		t.Fatal("replay not duplicate")
+	}
+	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+	// A failed answer after a reversal contradicts the history.
+	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); !errors.Is(err, split.ErrConflictingOutcome) {
+		t.Fatalf("got %v", err)
+	}
+	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+}
+
+// A reversal that arrives before the success event books both steps in one
+// transaction, so the money is never stuck in flight.
+func TestWebhookReversalBeforeSuccessBooksBothSteps(t *testing.T) {
+	w := newWhFixture(t)
+	txRef := "MNFY|" + w.uuid(t)
+	_, err := w.send(w.payInBody(txRef, "600000.00"))
+	must(t, err)
+	ref := w.transferRef(t, w.creditID(t, txRef))
+
+	_, err = w.send(disb("REVERSED_DISBURSEMENT", ref))
+	must(t, err)
+
+	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+	line, err := w.q.GetExecutionLineByTransferReference(w.ctx, ref)
+	must(t, err)
+	if line.Status != "reversed" {
+		t.Fatalf("line %s", line.Status)
+	}
+	for _, ev := range []string{"payout_confirmed", "payout_reversed"} {
+		if got := w.count(t, `SELECT count(*) FROM journals WHERE reference=$1`, line.IdempotencyKey+":"+ev); got != 1 {
+			t.Fatalf("%d %s journals", got, ev)
+		}
+	}
+	// The late success event is now a harmless duplicate-in-effect.
+	if _, err := w.send(disb("SUCCESSFUL_DISBURSEMENT", ref)); err != nil {
+		t.Fatal(err)
+	}
+	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+}
+
+// The line guard allows exactly one move out of a final status.
+func TestLineGuardAllowsOnlySuccessfulToReversed(t *testing.T) {
+	w := newWhFixture(t)
+	txRef := "MNFY|" + w.uuid(t)
+	_, err := w.send(w.payInBody(txRef, "600000.00"))
+	must(t, err)
+	ref := w.transferRef(t, w.creditID(t, txRef))
+	line, err := w.q.GetExecutionLineByTransferReference(w.ctx, ref)
+	must(t, err)
+
+	// pending -> reversed is refused: the money was never confirmed paid.
+	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='reversed' WHERE id=$1`, line.ID); err == nil {
+		t.Fatal("pending -> reversed accepted")
+	}
+	_, err = w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	must(t, err)
+	// completed_at may not be touched by the reversal.
+	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='reversed', completed_at=now() + interval '1 day' WHERE id=$1`, line.ID); err == nil {
+		t.Fatal("reversal changed completed_at")
+	}
+	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='failed' WHERE id=$1`, line.ID); err == nil {
+		t.Fatal("successful -> failed accepted")
+	}
+	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='reversed' WHERE id=$1`, line.ID); err != nil {
+		t.Fatalf("successful -> reversed refused: %v", err)
+	}
+	for _, to := range []string{"successful", "failed", "pending"} {
+		if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status=$2 WHERE id=$1`, line.ID, to); err == nil {
+			t.Fatalf("reversed -> %s accepted", to)
+		}
+	}
+}
+
 // Failed processing leaves nothing behind except a visible failed inbox row,
 // and the provider's retry then goes through.
 func TestWebhookUnknownAccountFailsThenRetrySucceeds(t *testing.T) {
