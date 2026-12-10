@@ -21,12 +21,14 @@ import (
 	"paysplit/internal/audit"
 	"paysplit/internal/catalog"
 	"paysplit/internal/config"
+	"paysplit/internal/email"
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
 	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
+	"paysplit/internal/platform/resend"
 	"paysplit/internal/reconcile"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
@@ -96,8 +98,16 @@ func run(log *slog.Logger) error {
 	outbox := &worker.Worker{
 		Queue:    postgres.NewOutboxQueue(pool),
 		Handlers: map[string]worker.Handler{split.TopicTransfer: transfers.Handle},
-		// The email.send topic has no handler yet (Resend adapter, Phase 8):
-		// those messages stay pending until it exists.
+	}
+	if cfg.EmailEnabled() {
+		mailer, err := resend.NewClient(resend.Config{APIKey: cfg.ResendAPIKey, From: cfg.EmailFrom})
+		if err != nil {
+			return err
+		}
+		mails := &email.Handler{Users: postgres.NewUserDirectory(pool), Sender: mailer, BaseURL: cfg.AppBaseURL}
+		outbox.Handlers[split.TopicEmail] = mails.Handle
+	} else {
+		log.Warn("email is not configured: verification and reset emails will wait in the outbox")
 	}
 	sweeper := &reconcile.Reconciler{
 		Store: postgres.NewReconcileStore(pool), Payments: payments, Settler: splitSvc,
