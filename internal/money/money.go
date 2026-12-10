@@ -63,3 +63,38 @@ func FormatNaira(k Kobo) string {
 	rem := int64(k) % 100
 	return fmt.Sprintf("%s%d.%02d", sign, naira, rem)
 }
+
+// ErrBadNaira means a naira amount is not a plain decimal with at most two places.
+var ErrBadNaira = errors.New("amount must be a plain naira value with at most 2 decimal places")
+
+// ParseNaira converts a decimal naira string such as "1000", "1000.5" or
+// "1000.50" to kobo using integers only, so no float ever touches money.
+// Providers send naira; this is the one place it becomes kobo. A sign, an
+// exponent, a thousands separator or a third decimal place is rejected.
+func ParseNaira(raw string) (Kobo, error) {
+	raw = strings.TrimSpace(raw)
+	whole, frac, hasPoint := strings.Cut(raw, ".")
+	if whole == "" || len(frac) > 2 || (hasPoint && frac == "") {
+		return 0, ErrBadNaira
+	}
+	for _, part := range []string{whole, frac} {
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return 0, ErrBadNaira
+			}
+		}
+	}
+	n, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil || n > (1<<63-1-99)/100 {
+		return 0, ErrBadNaira
+	}
+	kobo := n * 100
+	if frac != "" {
+		f, _ := strconv.ParseInt(frac, 10, 64)
+		if len(frac) == 1 {
+			f *= 10
+		}
+		kobo += f
+	}
+	return Kobo(kobo), nil
+}

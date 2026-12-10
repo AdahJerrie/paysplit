@@ -47,3 +47,24 @@ func TestLineIdempotencyKeyRejectsEmptyParts(t *testing.T) {
 		})
 	}
 }
+
+func TestTransferReference(t *testing.T) {
+	key, _ := split.LineIdempotencyKey("6f1c2f0e-0000-4000-8000-000000000001", "9a7d1b44-0000-4000-8000-000000000002")
+	ref := split.TransferReference(key)
+	if len(ref) != 35 || ref[:3] != "ps_" {
+		t.Fatalf("reference %q", ref)
+	}
+	if again := split.TransferReference(key); again != ref {
+		t.Fatalf("not deterministic: %q vs %q", again, ref)
+	}
+	other, _ := split.LineIdempotencyKey("6f1c2f0e-0000-4000-8000-000000000001", "another-rule")
+	if split.TransferReference(other) == ref {
+		t.Fatal("different lines share a reference")
+	}
+	// Fixed vector (sha256sum of "split:a:b"), so the Go function and the SQL
+	// index expression 'ps_' || left(encode(sha256(convert_to(key,'UTF8')),'hex'),32)
+	// stay in step.
+	if got := split.TransferReference("split:a:b"); got != "ps_00bd2cdfa320a59f32cedb825249f6d0" {
+		t.Fatalf("got %q", got)
+	}
+}

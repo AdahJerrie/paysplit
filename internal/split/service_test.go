@@ -12,147 +12,12 @@ import (
 	"paysplit/internal/ledger"
 	"paysplit/internal/money"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/memstore"
 )
 
 const naira = money.Kobo(100)
 
-// memDB is an in-memory split.Store with transaction behaviour: InTx works on
-// a copy and keeps it only if fn returns nil. One transaction runs at a time,
-// the way a second writer waits on a unique index until the first commits.
-type memDB struct {
-	mu         sync.Mutex
-	credits    map[string]split.Credit
-	accounts   map[string]split.Accounts // by user
-	wallets    map[string]string         // wallet id -> owner user
-	executions map[string]split.NewExecution
-	execIDs    map[string]string // credit id -> execution id
-	lines      []split.NewLine
-	journals   map[string][]ledger.Posting
-	// failPost, when set, is asked before every journal post (1-based count).
-	failPost func(n int) error
-}
-
-var errInjected = errors.New("injected failure")
-
-func newMemDB() *memDB {
-	return &memDB{
-		credits:    map[string]split.Credit{},
-		accounts:   map[string]split.Accounts{},
-		wallets:    map[string]string{},
-		executions: map[string]split.NewExecution{},
-		execIDs:    map[string]string{},
-		journals:   map[string][]ledger.Posting{},
-	}
-}
-
-func (d *memDB) clone() *memDB {
-	c := &memDB{
-		credits:    d.credits,  // read-only inside a transaction
-		accounts:   d.accounts, // read-only inside a transaction
-		wallets:    d.wallets,  // read-only inside a transaction
-		executions: map[string]split.NewExecution{},
-		execIDs:    map[string]string{},
-		journals:   map[string][]ledger.Posting{},
-		failPost:   d.failPost,
-	}
-	for k, v := range d.executions {
-		c.executions[k] = v
-	}
-	for k, v := range d.execIDs {
-		c.execIDs[k] = v
-	}
-	for k, v := range d.journals {
-		c.journals[k] = v
-	}
-	c.lines = append([]split.NewLine(nil), d.lines...)
-	return c
-}
-
-func (d *memDB) InTx(ctx context.Context, fn func(split.Tx) error) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	work := d.clone()
-	if err := fn(&memTx{db: work}); err != nil {
-		return err // work is dropped: rollback
-	}
-	d.executions, d.execIDs, d.lines, d.journals = work.executions, work.execIDs, work.lines, work.journals
-	return nil
-}
-
-// balance is a liability balance: credits minus debits.
-func (d *memDB) balance(account string) money.Kobo {
-	var b money.Kobo
-	for _, ps := range d.journals {
-		for _, p := range ps {
-			if p.AccountID != account {
-				continue
-			}
-			if p.Direction == ledger.Credit {
-				b += p.Amount
-			} else {
-				b -= p.Amount
-			}
-		}
-	}
-	return b
-}
-
-type memTx struct{ db *memDB }
-
-func (t *memTx) Credit(_ context.Context, id string) (split.Credit, error) {
-	c, ok := t.db.credits[id]
-	if !ok {
-		return split.Credit{}, split.ErrCreditNotFound
-	}
-	return c, nil
-}
-
-func (t *memTx) Accounts(_ context.Context, user string) (split.Accounts, error) {
-	return t.db.accounts[user], nil
-}
-
-func (t *memTx) WalletAccount(_ context.Context, user, wallet string) (string, error) {
-	if t.db.wallets[wallet] != user {
-		return "", split.ErrUnknownWallet
-	}
-	return "acct-" + wallet, nil
-}
-
-func (t *memTx) InsertExecution(_ context.Context, e split.NewExecution) (string, error) {
-	if _, dup := t.db.execIDs[e.CreditID]; dup {
-		return "", split.ErrAlreadyExecuted
-	}
-	id := "exec-" + e.CreditID
-	t.db.execIDs[e.CreditID] = id
-	t.db.executions[id] = e
-	return id, nil
-}
-
-func (t *memTx) InsertLine(_ context.Context, l split.NewLine) error {
-	for _, have := range t.db.lines {
-		if have.IdempotencyKey == l.IdempotencyKey {
-			return errors.New("duplicate idempotency key")
-		}
-	}
-	t.db.lines = append(t.db.lines, l)
-	return nil
-}
-
-func (t *memTx) PostJournal(_ context.Context, ref string, _ split.JournalEvent, ps []ledger.Posting) error {
-	if t.db.failPost != nil {
-		if err := t.db.failPost(len(t.db.journals) + 1); err != nil {
-			return err
-		}
-	}
-	if err := ledger.Validate(ps); err != nil {
-		return err
-	}
-	if _, dup := t.db.journals[ref]; dup {
-		return errors.New("duplicate journal reference")
-	}
-	t.db.journals[ref] = ps
-	return nil
-}
+var errInjected = memstore.ErrInjected
 
 type fixedClock time.Time
 
@@ -161,7 +26,7 @@ func (c fixedClock) Now() time.Time { return time.Time(c) }
 var payday = time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
 
 type env struct {
-	db  *memDB
+	db  *memstore.DB
 	svc *split.Service
 }
 
@@ -170,16 +35,16 @@ type env struct {
 // salaryNaira already paid into the salary account.
 func newEnv(t *testing.T, salaryNaira int64) env {
 	t.Helper()
-	db := newMemDB()
-	db.accounts["user-1"] = split.Accounts{Salary: "salary-1", InFlight: "inflight-1"}
-	db.wallets["savings"], db.wallets["rent"], db.wallets["theirs"] = "user-1", "user-1", "user-2"
+	db := memstore.New()
+	db.Accounts["user-1"] = split.Accounts{Salary: "salary-1", InFlight: "inflight-1"}
+	db.Wallets["savings"], db.Wallets["rent"], db.Wallets["theirs"] = "user-1", "user-1", "user-2"
 	amount := money.Kobo(salaryNaira) * naira
-	db.credits["credit-1"] = split.Credit{ID: "credit-1", UserID: "user-1", Amount: amount}
+	db.Credits["credit-1"] = split.Credit{ID: "credit-1", UserID: "user-1", Amount: amount}
 	pay, err := ledger.PayIn("psp", "salary-1", amount)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.journals["payin:credit-1"] = pay
+	db.Journals["payin:credit-1"] = pay
 	return env{db: db, svc: split.NewService(db, fixedClock(payday))}
 }
 
@@ -199,7 +64,7 @@ func bank(id string, prio int, n int64) allocation.Rule {
 }
 
 func (e env) balances() (salary, inflight, savings, rent money.Kobo) {
-	return e.db.balance("salary-1"), e.db.balance("inflight-1"), e.db.balance("acct-savings"), e.db.balance("acct-rent")
+	return e.db.Balance("salary-1"), e.db.Balance("inflight-1"), e.db.Balance("acct-savings"), e.db.Balance("acct-rent")
 }
 
 // conserved: nothing is created or lost by a split.
@@ -253,11 +118,11 @@ func TestExecuteSixHundredThousand(t *testing.T) {
 	e.conserved(t, 600_000*naira)
 
 	// Pending: no completion time on the execution or on a transfer line.
-	exec := e.db.executions[res.ExecutionID]
+	exec := e.db.Executions[res.ExecutionID]
 	if exec.CompletedAt != nil || exec.Trigger != split.TriggerAutomatic {
 		t.Fatalf("execution %+v", exec)
 	}
-	for _, l := range e.db.lines {
+	for _, l := range e.db.Lines {
 		wantDone := l.Status != split.LinePending
 		if (l.CompletedAt != nil) != wantDone {
 			t.Errorf("line %s status %s completedAt %v", l.RuleID, l.Status, l.CompletedAt)
@@ -289,11 +154,11 @@ func TestExecuteShortfallIsPartiallyCompleted(t *testing.T) {
 	}
 	e.conserved(t, 300_000*naira)
 
-	exec := e.db.executions[res.ExecutionID]
+	exec := e.db.Executions[res.ExecutionID]
 	if exec.CompletedAt == nil || !exec.CompletedAt.Equal(payday) || exec.Trigger != split.TriggerManual {
 		t.Fatalf("a final execution takes its completion time from the clock: %+v", exec)
 	}
-	if n := len(e.db.journals); n != 3 { // pay-in + 2 wallet allocations; the skipped line posts nothing
+	if n := len(e.db.Journals); n != 3 { // pay-in + 2 wallet allocations; the skipped line posts nothing
 		t.Fatalf("%d journals", n)
 	}
 }
@@ -333,7 +198,7 @@ func TestExecuteNeverSplitsACreditTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, f, a, b := e.balances()
-	journals := len(e.db.journals)
+	journals := len(e.db.Journals)
 
 	// Replay, Run Now, or a different rule set: all refused, nothing written.
 	for _, trig := range []split.Trigger{split.TriggerAutomatic, split.TriggerManual} {
@@ -342,11 +207,11 @@ func TestExecuteNeverSplitsACreditTwice(t *testing.T) {
 			t.Fatalf("%s replay: got %v, want ErrAlreadyExecuted", trig, err)
 		}
 	}
-	if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 || journals != len(e.db.journals) {
+	if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 || journals != len(e.db.Journals) {
 		t.Fatal("a refused replay changed the books")
 	}
-	if len(e.db.lines) != 2 || len(e.db.executions) != 1 {
-		t.Fatalf("%d lines, %d executions", len(e.db.lines), len(e.db.executions))
+	if len(e.db.Lines) != 2 || len(e.db.Executions) != 1 {
+		t.Fatalf("%d lines, %d executions", len(e.db.Lines), len(e.db.Executions))
 	}
 }
 
@@ -393,7 +258,7 @@ func TestExecuteRollsBackEverythingOnFailure(t *testing.T) {
 	rules := []allocation.Rule{wallet("savings", 1, "savings", 200_000), bank("mother", 2, 100_000), wallet("rent", 3, "rent", 50_000)}
 
 	// The second journal fails, after the execution and two lines are already written.
-	e.db.failPost = func(n int) error {
+	e.db.FailPost = func(n int) error {
 		if n == 3 { // journal 1 is the pay-in, 2 is savings, 3 is the transfer to the mother
 			return errInjected
 		}
@@ -403,15 +268,15 @@ func TestExecuteRollsBackEverythingOnFailure(t *testing.T) {
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("got %v", err)
 	}
-	if len(e.db.executions) != 0 || len(e.db.lines) != 0 || len(e.db.journals) != 1 {
-		t.Fatalf("partial write survived: %d executions, %d lines, %d journals", len(e.db.executions), len(e.db.lines), len(e.db.journals))
+	if len(e.db.Executions) != 0 || len(e.db.Lines) != 0 || len(e.db.Journals) != 1 {
+		t.Fatalf("partial write survived: %d executions, %d lines, %d journals", len(e.db.Executions), len(e.db.Lines), len(e.db.Journals))
 	}
 	if s, f, a, b := e.balances(); s != 600_000*naira || f != 0 || a != 0 || b != 0 {
 		t.Fatalf("balances moved: %d %d %d %d", s, f, a, b)
 	}
 
 	// Nothing was left behind to collide with, so the retry works.
-	e.db.failPost = nil
+	e.db.FailPost = nil
 	if _, err := e.svc.Execute(context.Background(), "credit-1", rules, split.TriggerAutomatic); err != nil {
 		t.Fatalf("retry after rollback: %v", err)
 	}
@@ -427,7 +292,7 @@ func TestExecuteRefusesBadInput(t *testing.T) {
 		if !errors.Is(err, split.ErrUnknownWallet) {
 			t.Fatalf("got %v", err)
 		}
-		if len(e.db.executions) != 0 || len(e.db.journals) != 1 {
+		if len(e.db.Executions) != 0 || len(e.db.Journals) != 1 {
 			t.Fatal("something was written")
 		}
 	})
@@ -449,7 +314,7 @@ func TestExecuteRefusesBadInput(t *testing.T) {
 		if _, err := e.svc.Execute(ctx, "credit-1", []allocation.Rule{bad}, split.TriggerAutomatic); !errors.Is(err, allocation.ErrBadRule) {
 			t.Fatalf("got %v", err)
 		}
-		if len(e.db.executions) != 0 {
+		if len(e.db.Executions) != 0 {
 			t.Fatal("something was written")
 		}
 	})
@@ -466,7 +331,7 @@ func TestExecuteKeysAndReferencesAreDeterministic(t *testing.T) {
 	for _, id := range []string{"savings", "mother"} {
 		key, _ := split.LineIdempotencyKey("credit-1", id)
 		found := false
-		for _, l := range e.db.lines {
+		for _, l := range e.db.Lines {
 			found = found || l.IdempotencyKey == key
 		}
 		if !found {
@@ -476,7 +341,7 @@ func TestExecuteKeysAndReferencesAreDeterministic(t *testing.T) {
 	k1, _ := split.LineIdempotencyKey("credit-1", "savings")
 	k2, _ := split.LineIdempotencyKey("credit-1", "mother")
 	for _, ref := range []string{k1 + ":wallet_allocation", k2 + ":payout_started"} {
-		if _, ok := e.db.journals[ref]; !ok {
+		if _, ok := e.db.Journals[ref]; !ok {
 			t.Errorf("no journal with reference %q", ref)
 		}
 	}

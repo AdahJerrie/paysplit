@@ -64,3 +64,38 @@ func TestFormatNaira(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+func TestParseNaira(t *testing.T) {
+	tests := []struct {
+		in   string
+		want Kobo
+		err  bool
+	}{
+		{"1000", 100_000, false},
+		{"1000.00", 100_000, false},
+		{"1000.5", 100_050, false},
+		{"1000.05", 100_005, false},
+		{"0.01", 1, false},
+		{"0", 0, false},
+		{" 600000.00 ", 60_000_000, false},
+		{"98.71", 9_871, false},
+		{"", 0, true},
+		{".5", 0, true},
+		{"5.", 0, true},
+		{"1.234", 0, true},
+		{"1.000", 0, true},
+		{"-5", 0, true},
+		{"+5", 0, true},
+		{"1e3", 0, true},
+		{"1,000.00", 0, true},
+		{"abc", 0, true},
+		{"1.2.3", 0, true},
+		{"92233720368547758", 0, true}, // whole naira * 100 would overflow int64
+	}
+	for _, tc := range tests {
+		got, err := ParseNaira(tc.in)
+		if (err != nil) != tc.err || got != tc.want {
+			t.Errorf("ParseNaira(%q) = %d, %v; want %d, err=%v", tc.in, got, err, tc.want, tc.err)
+		}
+	}
+}

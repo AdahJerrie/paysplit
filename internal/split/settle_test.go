@@ -1,0 +1,227 @@
+package split_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"paysplit/internal/allocation"
+	"paysplit/internal/split"
+)
+
+func motherRef(t *testing.T) string {
+	t.Helper()
+	key, err := split.LineIdempotencyKey("credit-1", "mother")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return split.TransferReference(key)
+}
+
+// ₦600k, one bank transfer of ₦100k and one wallet line.
+func executed(t *testing.T) env {
+	t.Helper()
+	e := newEnv(t, 600_000)
+	rules := []allocation.Rule{bank("mother", 1, 100_000), wallet("savings", 2, "savings", 200_000)}
+	if _, err := e.svc.Execute(context.Background(), "credit-1", rules, split.TriggerAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestExecuteQueuesTransfersAndNotifies(t *testing.T) {
+	e := executed(t)
+
+	var transfers []split.OutboxMessage
+	for _, m := range e.db.Outbox {
+		if m.Topic == split.TopicTransfer {
+			transfers = append(transfers, m)
+		}
+	}
+	if len(transfers) != 1 {
+		t.Fatalf("%d transfer jobs, want 1 (wallet lines are not transfers)", len(transfers))
+	}
+	key, _ := split.LineIdempotencyKey("credit-1", "mother")
+	var job split.TransferJob
+	if err := json.Unmarshal(transfers[0].Payload, &job); err != nil {
+		t.Fatal(err)
+	}
+	if transfers[0].Key != key || job.LineKey != key || job.Reference != split.TransferReference(key) ||
+		job.AmountKobo != int64(100_000*naira) || job.DestinationID != "ben-mother" || job.UserID != "user-1" {
+		t.Fatalf("job %+v key %q", job, transfers[0].Key)
+	}
+	if len(e.db.Notes) != 1 || e.db.Notes[0].Kind != split.NotifySplitExecuted {
+		t.Fatalf("notes %+v", e.db.Notes)
+	}
+}
+
+func TestExecuteSkippedLineAlertsByAppAndEmail(t *testing.T) {
+	e := newEnv(t, 100_000)
+	rules := []allocation.Rule{wallet("savings", 1, "savings", 90_000), bank("mother", 2, 50_000)}
+	if _, err := e.svc.Execute(context.Background(), "credit-1", rules, split.TriggerAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, n := range e.db.Notes {
+		kinds[n.Kind]++
+	}
+	if kinds[split.NotifyInsufficientFunds] != 1 || kinds[split.NotifySplitExecuted] != 1 {
+		t.Fatalf("notes %v", kinds)
+	}
+	emails := 0
+	for _, m := range e.db.Outbox {
+		if m.Topic == split.TopicEmail {
+			emails++
+		}
+		if m.Topic == split.TopicTransfer {
+			t.Fatal("a skipped line must not queue a transfer")
+		}
+	}
+	if emails != 1 {
+		t.Fatalf("%d emails", emails)
+	}
+}
+
+func TestSettleConfirmed(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	salary, inflight, _, _ := e.balances()
+
+	got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeConfirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Applied || got.ExecutionStatus != split.StatusSuccessful {
+		t.Fatalf("%+v", got)
+	}
+	// In-flight money left the user's books for PSP clearing; salary is untouched.
+	s2, f2, _, _ := e.balances()
+	if s2 != salary || f2 != inflight-100_000*naira {
+		t.Fatalf("salary %d->%d in-flight %d->%d", salary, s2, inflight, f2)
+	}
+	// PayIn debited PSP clearing for the whole salary; confirming the payout
+	// credits it back by the transfer amount.
+	if got := e.db.Balance("psp"); got != -(600_000-100_000)*naira {
+		t.Fatalf("psp clearing %d", got)
+	}
+	for _, l := range e.db.Lines {
+		if l.RuleID == "mother" && (l.Status != split.LineSuccessful || l.CompletedAt == nil) {
+			t.Fatalf("line %+v", l)
+		}
+	}
+	if e.db.Executions["exec-credit-1"].CompletedAt == nil {
+		t.Fatal("final execution needs a completion time")
+	}
+}
+
+func TestSettleFailedReversesToSalary(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	salary, inflight, _, _ := e.balances()
+
+	got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The wallet line succeeded and the transfer failed: partially completed.
+	if !got.Applied || got.ExecutionStatus != split.StatusPartiallyCompleted {
+		t.Fatalf("%+v", got)
+	}
+	s2, f2, _, _ := e.balances()
+	if s2 != salary+100_000*naira || f2 != inflight-100_000*naira {
+		t.Fatalf("salary %d->%d in-flight %d->%d", salary, s2, inflight, f2)
+	}
+	e.conserved(t, 600_000*naira)
+
+	var failedNote, failedMail bool
+	for _, n := range e.db.Notes {
+		failedNote = failedNote || n.Kind == split.NotifyTransferFailed
+	}
+	for _, m := range e.db.Outbox {
+		failedMail = failedMail || (m.Topic == split.TopicEmail && len(m.Key) > 20 && m.Key[:21] == "email:transfer_failed")
+	}
+	if !failedNote || !failedMail {
+		t.Fatalf("user must be told: in-app %v email %v", failedNote, failedMail)
+	}
+}
+
+func TestSettleIsIdempotent(t *testing.T) {
+	for _, outcome := range []split.Outcome{split.OutcomeConfirmed, split.OutcomeFailed} {
+		t.Run(string(outcome), func(t *testing.T) {
+			e := executed(t)
+			ctx := context.Background()
+			if _, err := e.svc.SettleTransfer(ctx, motherRef(t), outcome); err != nil {
+				t.Fatal(err)
+			}
+			journals, notes, outbox := len(e.db.Journals), len(e.db.Notes), len(e.db.Outbox)
+			s, f, a, b := e.balances()
+
+			again, err := e.svc.SettleTransfer(ctx, motherRef(t), outcome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.Applied {
+				t.Fatal("a repeat must not apply")
+			}
+			if len(e.db.Journals) != journals || len(e.db.Notes) != notes || len(e.db.Outbox) != outbox {
+				t.Fatal("a repeat wrote something")
+			}
+			if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 {
+				t.Fatal("a repeat moved money")
+			}
+		})
+	}
+}
+
+func TestSettleRefusesConflictingOutcome(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	if _, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	s, f, a, b := e.balances()
+	_, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeFailed)
+	if !errors.Is(err, split.ErrConflictingOutcome) {
+		t.Fatalf("got %v", err)
+	}
+	if s2, f2, a2, b2 := e.balances(); s != s2 || f != f2 || a != a2 || b != b2 {
+		t.Fatal("a conflicting answer moved money")
+	}
+}
+
+func TestSettleUnknownReferenceAndOutcome(t *testing.T) {
+	e := executed(t)
+	ctx := context.Background()
+	if _, err := e.svc.SettleTransfer(ctx, "ps_nope", split.OutcomeConfirmed); !errors.Is(err, split.ErrLineNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := e.svc.SettleTransfer(ctx, motherRef(t), "maybe"); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+// Two transfers settling one after the other: the execution closes only when
+// the last line is final, whatever the order.
+func TestSettleClosesExecutionOnLastLine(t *testing.T) {
+	e := newEnv(t, 600_000)
+	rules := []allocation.Rule{bank("mother", 1, 100_000), bank("brother", 2, 50_000)}
+	if _, err := e.svc.Execute(context.Background(), "credit-1", rules, split.TriggerAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(rule string) string {
+		k, _ := split.LineIdempotencyKey("credit-1", rule)
+		return split.TransferReference(k)
+	}
+	ctx := context.Background()
+	first, err := e.svc.SettleTransfer(ctx, ref("brother"), split.OutcomeFailed)
+	if err != nil || first.ExecutionStatus != split.StatusPending {
+		t.Fatalf("%+v %v", first, err)
+	}
+	last, err := e.svc.SettleTransfer(ctx, ref("mother"), split.OutcomeConfirmed)
+	if err != nil || last.ExecutionStatus != split.StatusPartiallyCompleted {
+		t.Fatalf("%+v %v", last, err)
+	}
+	// The failed ₦50k came back to salary; the confirmed ₦100k left the books.
+	e.conserved(t, 500_000*naira)
+}

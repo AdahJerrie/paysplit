@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -49,6 +50,9 @@ func (t *splitTx) Credit(ctx context.Context, id string) (split.Credit, error) {
 
 func (t *splitTx) Accounts(ctx context.Context, userID string) (split.Accounts, error) {
 	salary, err := t.q.GetUserAccountID(ctx, sqlcgen.GetUserAccountIDParams{UserID: userID, Kind: string(AccountSalary)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return split.Accounts{}, split.ErrNoAccounts
+	}
 	if err != nil {
 		return split.Accounts{}, fmt.Errorf("salary account of user %s: %w", userID, err)
 	}
@@ -108,6 +112,101 @@ func (t *splitTx) InsertLine(ctx context.Context, l split.NewLine) error {
 
 func (t *splitTx) PostJournal(ctx context.Context, reference string, event split.JournalEvent, postings []ledger.Posting) error {
 	return PostJournal(ctx, t.tx, reference, Event(event), postings)
+}
+
+func (t *splitTx) PSPAccount(ctx context.Context) (string, error) {
+	return PSPAccountID(ctx, t.tx)
+}
+
+// Enqueue is ON CONFLICT DO NOTHING: a repeated key is the same message.
+func (t *splitTx) Enqueue(ctx context.Context, m split.OutboxMessage) error {
+	if err := t.q.EnqueueOutbox(ctx, sqlcgen.EnqueueOutboxParams{Topic: m.Topic, IdempotencyKey: m.Key, Payload: m.Payload}); err != nil {
+		return fmt.Errorf("enqueue %s: %w", m.Topic, err)
+	}
+	return nil
+}
+
+func (t *splitTx) Notify(ctx context.Context, n split.Notification) error {
+	return insertNotification(ctx, t.q, n)
+}
+
+func insertNotification(ctx context.Context, q *sqlcgen.Queries, n split.Notification) error {
+	meta := []byte("{}")
+	if n.Metadata != nil {
+		var err error
+		if meta, err = json.Marshal(n.Metadata); err != nil {
+			return fmt.Errorf("notification metadata: %w", err)
+		}
+	}
+	_, err := q.InsertInAppNotification(ctx, sqlcgen.InsertInAppNotificationParams{
+		UserID: n.UserID, Kind: n.Kind, Title: n.Title, Body: n.Body, Metadata: meta,
+	})
+	if err != nil {
+		return fmt.Errorf("insert notification: %w", err)
+	}
+	return nil
+}
+
+func (t *splitTx) LockExecution(ctx context.Context, id string) (split.ExecutionRecord, error) {
+	e, err := t.q.LockExecution(ctx, id)
+	if err != nil {
+		return split.ExecutionRecord{}, fmt.Errorf("lock execution %s: %w", id, err)
+	}
+	return split.ExecutionRecord{ID: e.ID, CreditID: e.SalaryCreditID, Status: split.Status(e.Status)}, nil
+}
+
+func (t *splitTx) LineByTransferReference(ctx context.Context, reference string) (split.LineRecord, error) {
+	l, err := t.q.GetExecutionLineByTransferReference(ctx, reference)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return split.LineRecord{}, split.ErrLineNotFound
+	}
+	if err != nil {
+		return split.LineRecord{}, fmt.Errorf("line by transfer reference: %w", err)
+	}
+	return split.LineRecord{
+		ID: l.ID, ExecutionID: l.ExecutionID, IdempotencyKey: l.IdempotencyKey,
+		Requested: money.Kobo(l.RequestedKobo), Status: split.LineStatus(l.Status),
+	}, nil
+}
+
+func (t *splitTx) LineStatuses(ctx context.Context, executionID string) ([]split.LineStatus, error) {
+	rows, err := t.q.ListExecutionLineStatuses(ctx, executionID)
+	if err != nil {
+		return nil, fmt.Errorf("list line statuses: %w", err)
+	}
+	out := make([]split.LineStatus, len(rows))
+	for i, r := range rows {
+		out[i] = split.LineStatus(r)
+	}
+	return out, nil
+}
+
+// SetLineStatus is compare-and-set: changed is false if the line was no
+// longer pending.
+func (t *splitTx) SetLineStatus(ctx context.Context, lineID string, to split.LineStatus, at time.Time) (bool, error) {
+	_, err := t.q.UpdateExecutionLineStatus(ctx, sqlcgen.UpdateExecutionLineStatusParams{
+		ID: lineID, Status: string(to), CompletedAt: timestamptz(&at),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("set line status: %w", err)
+	}
+	return true, nil
+}
+
+func (t *splitTx) SetExecutionStatus(ctx context.Context, id string, to split.Status, at time.Time) (bool, error) {
+	_, err := t.q.UpdateExecutionStatus(ctx, sqlcgen.UpdateExecutionStatusParams{
+		ID: id, Status: string(to), CompletedAt: timestamptz(&at),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("set execution status: %w", err)
+	}
+	return true, nil
 }
 
 func timestamptz(t *time.Time) pgtype.Timestamptz {
