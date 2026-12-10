@@ -1,0 +1,134 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"time"
+
+	"paysplit/internal/access"
+	"paysplit/internal/catalog"
+	"paysplit/internal/identity"
+)
+
+// SessionCookie is the cookie that carries the session token.
+const SessionCookie = "paysplit_session"
+
+// maxJSONBody is far above any real request body.
+const maxJSONBody = 64 << 10
+
+type ctxKey struct{}
+
+// authed is a handler that runs only for a signed-in user.
+type authed func(w http.ResponseWriter, r *http.Request, p identity.Principal)
+
+// require turns a session cookie into a Principal. Anything that is not a live
+// session is the same 401, whatever the reason.
+func (h *handlers) require(next authed) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(SessionCookie)
+		if err != nil {
+			h.fail(w, r, identity.ErrUnauthenticated)
+			return
+		}
+		p, err := h.Identity.Authenticate(r.Context(), c.Value)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		next(w, r, p)
+	}
+}
+
+// decode reads a JSON body: JSON content type only (a browser cannot send that
+// cross-site without a preflight), size-limited, no unknown fields, one value.
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return errBadRequest("send the body as application/json")
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return errTooLarge
+		}
+		return errBadRequest("the request body is not valid for this endpoint")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errBadRequest("the request body must hold one JSON object")
+	}
+	return nil
+}
+
+type badRequest struct{ msg string }
+
+func (e *badRequest) Error() string { return e.msg }
+func errBadRequest(m string) error  { return &badRequest{m} }
+
+var errTooLarge = errors.New("request body too large")
+
+type errorBody struct {
+	Error    string            `json:"error"`
+	Message  string            `json:"message,omitempty"`
+	Fields   map[string]string `json:"fields,omitempty"`
+	Status   string            `json:"kyc_status,omitempty"`
+	NextStep string            `json:"next_step,omitempty"`
+}
+
+// fail maps an error to a status and a body the client can act on. Anything
+// unrecognised is a bare 500: its text goes to the log, never to the caller.
+func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		bad  *badRequest
+		val  *identity.ValidationError
+		kycE *access.KYCRequiredError
+		conf *catalog.ConflictError
+	)
+	switch {
+	case errors.As(err, &bad):
+		writeJSON(w, 400, errorBody{Error: "bad_request", Message: bad.msg})
+	case errors.Is(err, errTooLarge):
+		writeJSON(w, 413, errorBody{Error: "too_large"})
+	case errors.As(err, &val):
+		writeJSON(w, 422, errorBody{Error: "validation", Fields: val.Fields})
+	case errors.Is(err, identity.ErrInvalidCredentials):
+		writeJSON(w, 401, errorBody{Error: "invalid_credentials", Message: "invalid email or password"})
+	case errors.Is(err, identity.ErrUnauthenticated):
+		writeJSON(w, 401, errorBody{Error: "unauthenticated"})
+	case errors.Is(err, identity.ErrEmailNotVerified):
+		writeJSON(w, 403, errorBody{Error: "email_not_verified", Message: "verify your email address first"})
+	case errors.Is(err, identity.ErrRateLimited):
+		w.Header().Set("Retry-After", "900")
+		writeJSON(w, 429, errorBody{Error: "rate_limited", Message: "too many attempts, try again later"})
+	case errors.Is(err, identity.ErrInvalidToken):
+		writeJSON(w, 400, errorBody{Error: "invalid_token", Message: "this link is invalid or has expired"})
+	case errors.As(err, &kycE):
+		writeJSON(w, 403, errorBody{Error: "kyc_required", Status: string(kycE.Status), NextStep: access.NextStep(kycE.Status)})
+	case errors.Is(err, access.ErrNotFound):
+		writeJSON(w, 404, errorBody{Error: "not_found"})
+	case errors.As(err, &conf):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: conf.Reason})
+	case errors.Is(err, catalog.ErrDuplicateDestination):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "that destination already has a rule"})
+	default:
+		h.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err.Error())
+		writeJSON(w, 500, errorBody{Error: "internal"})
+	}
+}
+
+func (h *handlers) setSession(w http.ResponseWriter, token string) {
+	ttl := h.SessionTTL
+	if ttl == 0 {
+		ttl = identity.DefaultConfig().SessionTTL
+	}
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: token, Path: "/", HttpOnly: true,
+		Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: time.Now().Add(ttl), MaxAge: int(ttl.Seconds())})
+}
+
+func (h *handlers) clearSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true,
+		Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+}

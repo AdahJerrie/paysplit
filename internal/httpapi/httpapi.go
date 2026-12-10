@@ -36,6 +36,14 @@ type Deps struct {
 	DB      Pinger
 	Webhook WebhookService
 	Log     *slog.Logger
+	// Identity and Catalog are optional: their routes exist only when set.
+	Identity Identity
+	Catalog  Catalog
+	// CookieSecure marks the session cookie Secure (always true in production;
+	// false only for local http).
+	CookieSecure bool
+	// SessionTTL is the cookie lifetime; it should match the identity service.
+	SessionTTL time.Duration
 }
 
 // New returns the router. Patterns carry the method, so a wrong method is a 405.
@@ -47,6 +55,12 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /webhooks/monnify", h.monnifyWebhook)
+	if d.Identity != nil {
+		h.authRoutes(mux)
+	}
+	if d.Catalog != nil && d.Identity != nil {
+		h.customerRoutes(mux)
+	}
 	return mux
 }
 
