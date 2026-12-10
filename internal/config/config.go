@@ -23,6 +23,9 @@ type Config struct {
 	MonnifySecretKey     string
 	MonnifySourceAccount string
 	MonnifyContractCode  string // optional until reserved accounts are created by the app
+
+	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
+	CookieSecure bool
 }
 
 // clean removes spaces, tabs and \r\n around a value. Values pasted into a
@@ -49,6 +52,14 @@ func Load(getenv func(string) string) (Config, error) {
 		MonnifySourceAccount: need("MONNIFY_SOURCE_ACCOUNT"),
 		MonnifyContractCode:  clean(getenv("MONNIFY_CONTRACT_CODE")),
 		Port:                 clean(getenv("PORT")),
+	}
+	c.CookieSecure = true
+	switch strings.ToLower(clean(getenv("COOKIE_SECURE"))) {
+	case "", "true", "1":
+	case "false", "0":
+		c.CookieSecure = false
+	default:
+		problems = append(problems, "COOKIE_SECURE must be true or false")
 	}
 	if c.Port == "" {
 		c.Port = "8080"

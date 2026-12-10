@@ -74,3 +74,24 @@ func TestLoadRefusesEachMissingRequiredValue(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestCookieSecureDefaultsOnAndOnlyFalseTurnsItOff(t *testing.T) {
+	tests := []struct {
+		val    string
+		secure bool
+		bad    bool
+	}{{"", true, false}, {"true", true, false}, {"1", true, false}, {" FALSE\r", false, false}, {"0", false, false}, {"nope", false, true}}
+	for _, tc := range tests {
+		m := map[string]string{"COOKIE_SECURE": tc.val}
+		c, err := config.Load(env(m))
+		if tc.bad {
+			if err == nil || !strings.Contains(err.Error(), "COOKIE_SECURE") || strings.Contains(err.Error(), tc.val) {
+				t.Errorf("%q: err = %v", tc.val, err)
+			}
+			continue
+		}
+		if err != nil || c.CookieSecure != tc.secure {
+			t.Errorf("%q: secure=%v err=%v, want %v", tc.val, c.CookieSecure, err, tc.secure)
+		}
+	}
+}
