@@ -18,7 +18,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 - **Salary account:** a reserved bank account per user (Monnify), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
 - **Money in:** signed Monnify webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
-- **Money out:** a worker sends one transfer per beneficiary with a deterministic reference, then settles it from the provider's webhook, or from a reconciliation sweep if the webhook is lost.
+- **Money out:** a worker sends one transfer per beneficiary with a deterministic reference, then settles it from the provider's webhook, or from a reconciliation sweep if the webhook is lost. A credit that arrived before the user was verified or had rules is split by a missed-run sweep once they are (or by Run Now).
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
 
@@ -92,7 +92,7 @@ go run ./cmd/api                  # listens on :8080
 curl -s localhost:8080/health     # {"status":"ok"}
 ```
 
-The API, the transfer worker, the email worker and the reconciliation sweep run in this one process. For a plain-http local run set `COOKIE_SECURE=false`.
+The API, the transfer worker, the email worker, the reconciliation sweep and the missed-run sweep run in this one process. For a plain-http local run set `COOKIE_SECURE=false`.
 
 ## 8. API Documentation
 

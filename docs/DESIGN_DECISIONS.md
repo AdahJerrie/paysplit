@@ -376,3 +376,16 @@
 - **Refused:** a separate transactions table (a second copy to keep in step); floats for the naira column; unescaped search text; a statement without a size cap.
 - **Assumptions to confirm:** a transaction's time is when the line completed (or was created while pending); wallet-to-salary movements and fees are not listed because they are not built; the receipt is JSON, not a PDF.
 - **Not built yet:** PDF statements and receipts, fee lines, reversal rows as their own transactions (a reversed line shows as `reversed`).
+
+## ADR-026: A missed-run sweep splits credits that had to wait
+
+- **Decision:**
+  1. **Why it exists.** A webhook records a credit but splits it only if the user is approved and has active rules (FR-06). Otherwise the credit waits unsplit. Without the sweep, the only way out is Run Now.
+  2. **What it does.** Every minute it looks for credits with no execution, settled between 2 minutes and 14 days ago, whose owner is approved and has an active rule. For each it runs the same automatic split the webhook would have run (`split.Service.Execute`, trigger `automatic`), oldest first.
+  3. **No new way to move money.** The one-execution-per-credit rule is the lock shared with the webhook and Run Now. If one of them wins a race the sweep gets `ErrAlreadyExecuted` and counts it as already split, not as a failure.
+  4. **Fails closed.** The candidate query already requires approval and a rule, and the sweep checks both again in Go. An unreadable KYC status or rule list skips the user and is reported; it never splits. One failing credit does not stop the others.
+  5. **Event-driven, not date-driven.** The split is still triggered by a confirmed salary. The sweep only finishes work for a salary that was already confirmed.
+- **Why:** FR-06 (saved rules do not run without verification) combined with FR-18 (confirmed salary is split automatically): the second must happen once the first is satisfied.
+- **Refused:** a sweep that splits credits older than 14 days (a user who adds rules months later would see old salary move without asking; Run Now covers it, with a preview); a sweep that skips the lock; splitting for users who are not approved.
+- **Assumptions to confirm:** the 14-day window and the 2-minute minimum age; a credit that is waiting because the user has no rules is split automatically when they later create rules, with no extra confirmation.
+- **Not built:** a notification saying "your waiting salary was split" beyond the normal split notification; per-user opt-out.
