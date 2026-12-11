@@ -30,3 +30,18 @@ SELECT c.id, c.amount_kobo, c.settled_at
   LEFT JOIN split_executions e ON e.salary_credit_id = c.id
  WHERE c.user_id = $1::uuid AND e.id IS NULL
  ORDER BY c.settled_at, c.id;
+
+-- name: SalaryAccountBalance :one
+-- The user's salary ledger account: credits minus debits.
+SELECT (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+      - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint AS balance_kobo
+  FROM ledger_accounts a
+  LEFT JOIN postings p ON p.account_id = a.id
+ WHERE a.user_id = $1::uuid AND a.kind = 'salary';
+
+-- name: WalletsTotalBalance :one
+SELECT (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+      - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint AS balance_kobo
+  FROM wallets w
+  LEFT JOIN postings p ON p.account_id = w.id
+ WHERE w.user_id = $1::uuid AND w.deleted_at IS NULL;

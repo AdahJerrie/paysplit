@@ -161,3 +161,34 @@ func (q *Queries) ListUnsplitCredits(ctx context.Context, userID string) ([]List
 	}
 	return items, nil
 }
+
+const salaryAccountBalance = `-- name: SalaryAccountBalance :one
+SELECT (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+      - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint AS balance_kobo
+  FROM ledger_accounts a
+  LEFT JOIN postings p ON p.account_id = a.id
+ WHERE a.user_id = $1::uuid AND a.kind = 'salary'
+`
+
+// The user's salary ledger account: credits minus debits.
+func (q *Queries) SalaryAccountBalance(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, salaryAccountBalance, userID)
+	var balance_kobo int64
+	err := row.Scan(&balance_kobo)
+	return balance_kobo, err
+}
+
+const walletsTotalBalance = `-- name: WalletsTotalBalance :one
+SELECT (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+      - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint AS balance_kobo
+  FROM wallets w
+  LEFT JOIN postings p ON p.account_id = w.id
+ WHERE w.user_id = $1::uuid AND w.deleted_at IS NULL
+`
+
+func (q *Queries) WalletsTotalBalance(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, walletsTotalBalance, userID)
+	var balance_kobo int64
+	err := row.Scan(&balance_kobo)
+	return balance_kobo, err
+}

@@ -73,3 +73,21 @@ func (s *HistoryStore) Unsplit(ctx context.Context, userID string) ([]runnow.Cre
 	}
 	return out, nil
 }
+
+// SalaryBalance implements dashboard.Balances: the salary ledger account balance.
+func (s *HistoryStore) SalaryBalance(ctx context.Context, userID string) (int64, error) {
+	n, err := s.q.SalaryAccountBalance(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("salary balance: %w", err)
+	}
+	return n, nil
+}
+
+// WalletTotal implements dashboard.Balances: all live wallets together.
+func (s *HistoryStore) WalletTotal(ctx context.Context, userID string) (int64, error) {
+	n, err := s.q.WalletsTotalBalance(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("wallet total: %w", err)
+	}
+	return n, nil
+}
