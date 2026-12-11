@@ -437,6 +437,106 @@
       ]
     },
     {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "GET /notifications - In-app notifications, newest first",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/notifications",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notifications"
+              ]
+            },
+            "description": "Query: unread=true, limit (1-100, default 20), offset."
+          }
+        },
+        {
+          "name": "POST /notifications/{id}/read - Mark one notification read",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/notifications/:id/read",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notifications",
+                ":id",
+                "read"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Run Now",
+      "item": [
+        {
+          "name": "GET /run-now/preview - Preview splitting the oldest unsplit credit",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/run-now/preview",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "run-now",
+                "preview"
+              ]
+            },
+            "description": "Needs approved KYC. Records nothing. 404 when no credit is waiting; 409 when there are no active rules."
+          }
+        },
+        {
+          "name": "POST /run-now - Split a waiting credit now (recorded as manual)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/run-now",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "run-now"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"credit_id\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs approved KYC. The credit must be yours and unsplit; a second call for it is 404. Uses the same split as an automatic run."
+          }
+        }
+      ]
+    },
+    {
       "name": "Wallets",
       "item": [
         {

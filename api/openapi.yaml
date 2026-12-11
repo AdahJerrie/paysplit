@@ -758,6 +758,261 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /notifications:
+    get:
+      tags:
+      - Notifications
+      summary: In-app notifications, newest first
+      operationId: get_notifications
+      description: 'Query: unread=true, limit (1-100, default 20), offset.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        kind:
+                          type: string
+                        title:
+                          type: string
+                        body:
+                          type: string
+                        read:
+                          type: boolean
+                        created_at:
+                          type: string
+                  unread:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  has_more:
+                    type: boolean
+              example:
+                notifications:
+                - id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  kind: salary_received
+                  title: Salary received
+                  body: Your salary has arrived
+                  read: false
+                  created_at: '2026-12-11T09:00:00Z'
+                unread: 1
+                limit: 20
+                offset: 0
+                has_more: false
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /notifications/{id}/read:
+    post:
+      tags:
+      - Notifications
+      summary: Mark one notification read
+      operationId: post_notifications_id_read
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Marked
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /run-now/preview:
+    get:
+      tags:
+      - Run Now
+      summary: Preview splitting the oldest unsplit credit
+      operationId: get_run_now_preview
+      description: Needs approved KYC. Records nothing. 404 when no credit is waiting; 409 when there are no active
+        rules.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credit_id:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  settled_at:
+                    type: string
+                  status:
+                    type: string
+                  allocated_kobo:
+                    type: integer
+                  remainder_kobo:
+                    type: integer
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        rule:
+                          type: string
+                        destination_type:
+                          type: string
+                        destination:
+                          type: string
+                        priority:
+                          type: integer
+                        requested_kobo:
+                          type: integer
+                        available_kobo:
+                          type: integer
+                        status:
+                          type: string
+              example:
+                credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                amount_kobo: 50000000
+                settled_at: '2026-12-11T09:00:00Z'
+                status: partially_completed
+                allocated_kobo: 10000000
+                remainder_kobo: 40000000
+                lines:
+                - rule: Rent
+                  destination_type: wallet
+                  destination: Rent
+                  priority: 1
+                  requested_kobo: 10000000
+                  available_kobo: 50000000
+                  status: allocated
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /run-now:
+    post:
+      tags:
+      - Run Now
+      summary: Split a waiting credit now (recorded as manual)
+      operationId: post_run_now
+      description: Needs approved KYC. The credit must be yours and unsplit; a second call for it is 404. Uses the
+        same split as an automatic run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                credit_id:
+                  type: string
+            example:
+              credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credit_id:
+                    type: string
+                  execution_id:
+                    type: string
+                  status:
+                    type: string
+                  source:
+                    type: string
+                  remainder_kobo:
+                    type: integer
+                  lines:
+                    type: array
+                    items: {}
+              example:
+                credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                execution_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                status: successful
+                source: manual
+                remainder_kobo: 40000000
+                lines: []
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /wallets:
     get:
       tags:
