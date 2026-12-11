@@ -29,6 +29,7 @@ const (
 	DisbursementQueued  Action = "disbursement_queued"
 	WalletToSalary      Action = "wallet_to_salary"
 	KYCResultRecorded   Action = "kyc_result_recorded"
+	KYCSandboxApproved  Action = "kyc_sandbox_approved"
 	AdminSignedIn       Action = "admin_signed_in"
 	AdminAction         Action = "admin_action"
 	AdminPayInTriggered Action = "admin_pay_in_triggered"
@@ -38,7 +39,7 @@ var known = map[Action]bool{
 	RuleCreated: true, RuleUpdated: true, RuleActivated: true, RulePaused: true, RuleDeleted: true,
 	BeneficiaryAdded: true, BeneficiaryChanged: true, BeneficiaryRemoved: true,
 	RunNowConfirmed: true, DisbursementQueued: true, WalletToSalary: true,
-	KYCResultRecorded: true, AdminSignedIn: true, AdminAction: true, AdminPayInTriggered: true,
+	KYCResultRecorded: true, KYCSandboxApproved: true, AdminSignedIn: true, AdminAction: true, AdminPayInTriggered: true,
 }
 
 // Meta is the detail of an event: ids, statuses, counts and amounts in kobo.

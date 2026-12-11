@@ -16,6 +16,7 @@ func NewService(p Provider) *Service { return &Service{p: p} }
 
 // Outcome is the identity-step result in PaySplit's terms.
 type Outcome struct {
+	Check       Check
 	Status      Status
 	ProviderRef string
 	Reason      string // safe to show the user; never contains the identifier
@@ -40,7 +41,7 @@ func (s *Service) StartIdentity(ctx context.Context, req Request) (Outcome, erro
 }
 
 func fromIdentity(r Result) Outcome {
-	o := Outcome{ProviderRef: r.ProviderRef}
+	o := Outcome{ProviderRef: r.ProviderRef, Check: r.Check}
 	switch r.Check {
 	case CheckPassed:
 		o.Status = InProgress
@@ -56,6 +57,7 @@ func fromIdentity(r Result) Outcome {
 		o.Reason = "Your verification is being reviewed."
 	default:
 		// An unknown answer is treated as pending, never as success.
+		o.Check = CheckPending
 		o.Status = PendingReview
 		o.Reason = "Your verification is being reviewed."
 	}

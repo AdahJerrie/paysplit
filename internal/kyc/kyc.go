@@ -52,6 +52,10 @@ type Request struct {
 	UserID   string
 	IDType   IDType
 	IDNumber string
+	// FirstName and LastName are the names the user registered with; the
+	// vendor checks them against the record behind the number.
+	FirstName string
+	LastName  string
 }
 
 // Result is what every adapter must return.
