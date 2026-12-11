@@ -425,6 +425,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /me/export:
+    get:
+      tags:
+      - Auth
+      summary: Download all my data
+      operationId: get_me_export
+      description: One JSON document with the signed-in user's account, profile, salary account, wallets, beneficiaries
+        (account numbers masked), rules, transactions and notifications. Passwords, sessions, identity numbers and
+        the internal ledger are not included. Sent as a file download.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exported_at:
+                    type: string
+                  currency:
+                    type: string
+                  account:
+                    type: object
+                    properties:
+                      email:
+                        type: string
+                      first_name:
+                        type: string
+                      last_name:
+                        type: string
+                  profile:
+                    type: object
+                    properties:
+                      country:
+                        type: string
+                      phone:
+                        type: string
+                      expected_salary_day:
+                        type: integer
+                  verification_status:
+                    type: string
+                  salary_account:
+                    type: object
+                    properties:
+                      account_number:
+                        type: string
+                      bank_name:
+                        type: string
+                      account_name:
+                        type: string
+                  wallets:
+                    type: array
+                    items: {}
+                  beneficiaries:
+                    type: array
+                    items: {}
+                  rules:
+                    type: array
+                    items: {}
+                  transactions:
+                    type: array
+                    items: {}
+                  transactions_truncated:
+                    type: boolean
+                  notifications:
+                    type: array
+                    items: {}
+                  notifications_truncated:
+                    type: boolean
+                  not_included:
+                    type: array
+                    items:
+                      type: string
+              example:
+                exported_at: '2026-12-11T04:30:00Z'
+                currency: NGN
+                account:
+                  email: ada@example.com
+                  first_name: Ada
+                  last_name: Obi
+                profile:
+                  country: NG
+                  phone: '+2348012345678'
+                  expected_salary_day: 25
+                verification_status: approved
+                salary_account:
+                  account_number: '9012345678'
+                  bank_name: Moniepoint
+                  account_name: PaySplit Ada
+                wallets: []
+                beneficiaries: []
+                rules: []
+                transactions: []
+                transactions_truncated: false
+                notifications: []
+                notifications_truncated: false
+                not_included:
+                - password and login sessions
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /kyc/status:
     get:
       tags:

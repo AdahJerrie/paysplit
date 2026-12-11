@@ -301,6 +301,24 @@
               ]
             }
           }
+        },
+        {
+          "name": "GET /me/export - Download all my data",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/me/export",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "me",
+                "export"
+              ]
+            },
+            "description": "One JSON document with the signed-in user's account, profile, salary account, wallets, beneficiaries (account numbers masked), rules, transactions and notifications. Passwords, sessions, identity numbers and the internal ledger are not included. Sent as a file download."
+          }
         }
       ]
     },
