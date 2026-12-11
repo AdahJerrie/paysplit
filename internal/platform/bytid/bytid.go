@@ -1,0 +1,155 @@
+// Package bytid adapts Bytid's BVN lookup to kyc.Provider. Only the identity
+// step is supported: the lookup answers at once, and liveness is handled
+// separately (see ADR-020).
+package bytid
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"paysplit/internal/kyc"
+)
+
+// DefaultBaseURL is Bytid's API root.
+const DefaultBaseURL = "https://api.bytid.com/v1"
+
+// Config is what the client needs. HTTP is for tests.
+type Config struct {
+	BaseURL string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+// Client implements kyc.Provider.
+type Client struct{ cfg Config }
+
+var _ kyc.Provider = (*Client)(nil)
+
+func NewClient(cfg Config) (*Client, error) {
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = DefaultBaseURL
+	}
+	if cfg.APIKey == "" {
+		return nil, errors.New("bytid: api key is required")
+	}
+	if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errors.New("bytid: base url must be an http(s) URL")
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 20 * time.Second}
+	}
+	return &Client{cfg: cfg}, nil
+}
+
+// maxResponse is far above any real reply; a larger body is not read further.
+const maxResponse = 1 << 20
+
+// lookupResponse holds only what PaySplit uses. The reply also carries the
+// person's date of birth, phone number and more; none of it is decoded, kept
+// or logged.
+type lookupResponse struct {
+	Success bool `json:"success"`
+	Data    struct {
+		ID           string `json:"id"`
+		Reference    string `json:"reference"`
+		Status       string `json:"status"`
+		FieldMatches struct {
+			FirstName *bool `json:"first_name"`
+			LastName  *bool `json:"last_name"`
+		} `json:"field_matches"`
+	} `json:"data"`
+}
+
+// StartKYC looks the BVN up and checks the registered names against it.
+//
+// Fail-closed rules: only "verified" with BOTH names matching passes (a null
+// or false match fails); an unknown status is pending, which never approves;
+// vendor trouble of any kind (outage, bad key, quota, unreadable reply) is
+// ErrUnavailable, which never rejects the user either. Errors and results
+// never contain the number, the names or the reply body.
+func (c *Client) StartKYC(ctx context.Context, req kyc.Request) (kyc.Result, error) {
+	if req.IDType != kyc.BVN || req.IDNumber == "" || strings.TrimSpace(req.FirstName) == "" || strings.TrimSpace(req.LastName) == "" {
+		return kyc.Result{}, kyc.ErrInvalidInput
+	}
+	body, err := json.Marshal(map[string]string{
+		"id_number": req.IDNumber, "first_name": strings.TrimSpace(req.FirstName), "last_name": strings.TrimSpace(req.LastName),
+	})
+	if err != nil {
+		return kyc.Result{}, err
+	}
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/identity/bvn", bytes.NewReader(body))
+	if err != nil {
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
+	hr.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	hr.Header.Set("Content-Type", "application/json")
+	resp, err := c.cfg.HTTP.Do(hr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return kyc.Result{}, ctx.Err()
+		}
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
+
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return kyc.Result{Check: kyc.CheckNotFound}, nil
+	case resp.StatusCode == http.StatusBadRequest, resp.StatusCode == http.StatusUnprocessableEntity:
+		return kyc.Result{}, kyc.ErrInvalidInput
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		// 401/402/403 (our key or plan), 429 and 5xx say nothing about the user.
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
+	var r lookupResponse
+	if err := json.Unmarshal(raw, &r); err != nil || !r.Success {
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
+	ref := r.Data.Reference
+	if ref == "" {
+		ref = r.Data.ID
+	}
+	return kyc.Result{Check: checkFor(r), ProviderRef: ref}, nil
+}
+
+func checkFor(r lookupResponse) kyc.Check {
+	switch strings.ToLower(strings.TrimSpace(r.Data.Status)) {
+	case "verified":
+		m := r.Data.FieldMatches
+		if m.FirstName != nil && *m.FirstName && m.LastName != nil && *m.LastName {
+			return kyc.CheckPassed
+		}
+		return kyc.CheckFailed
+	case "not_found":
+		return kyc.CheckNotFound
+	case "failed", "unverified", "not_verified", "mismatch", "rejected", "invalid":
+		return kyc.CheckFailed
+	default: // "pending", "processing", and anything unknown: never approves
+		return kyc.CheckPending
+	}
+}
+
+// GetStatus is not supported: the BVN lookup is answered at once.
+func (c *Client) GetStatus(context.Context, string, kyc.Step) (kyc.Result, error) {
+	return kyc.Result{}, fmt.Errorf("%w: bytid status polling is not supported", kyc.ErrInvalidInput)
+}
+
+// HandleWebhook refuses everything: no Bytid webhook is accepted until its
+// signature scheme and event bodies have been seen and mapped.
+func (c *Client) HandleWebhook(context.Context, http.Header, []byte) (kyc.Event, error) {
+	return kyc.Event{}, fmt.Errorf("%w: bytid webhooks are not accepted", kyc.ErrInvalidInput)
+}
