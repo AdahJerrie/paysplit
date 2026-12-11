@@ -3,6 +3,8 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"testing"
 
 	"paysplit/internal/access"
@@ -14,12 +16,17 @@ import (
 	"paysplit/internal/secret"
 )
 
-var wema = salaryacct.Account{Number: "7000000001", BankCode: "035", BankName: "Wema Bank", AccountName: "Ada Obi"}
+// newAcct returns an account with a number no other test has used: the test
+// database keeps its rows between tests, and a bank account is unique.
+func newAcct() salaryacct.Account {
+	return salaryacct.Account{Number: fmt.Sprintf("%010d", rand.Int64N(10_000_000_000)), BankCode: "035", BankName: "Wema Bank", AccountName: "Ada Obi"}
+}
 
 func TestSalaryStoreKeepsTheFirstAccountPerUser(t *testing.T) {
 	f := newKYCFixture(t)
 	uid := f.newUser(t)
 	st := postgres.NewSalaryStore(f.pool)
+	wema := newAcct()
 
 	if _, err := st.Get(f.ctx, uid); !errors.Is(err, salaryacct.ErrNotFound) {
 		t.Fatalf("nothing stored yet: %v", err)
@@ -29,7 +36,7 @@ func TestSalaryStoreKeepsTheFirstAccountPerUser(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// A second save (a request that lost a race) gets the stored account back.
-	other := salaryacct.Account{Number: "6254727989", BankCode: "50515", BankName: "Moniepoint", AccountName: "Ada Obi"}
+	other := newAcct()
 	got, err = st.Save(f.ctx, uid, other)
 	if err != nil || got != wema {
 		t.Fatalf("second save returned %+v %v", got, err)
@@ -43,6 +50,7 @@ func TestSalaryAccountsTableRefusesWhatItShould(t *testing.T) {
 	f := newKYCFixture(t)
 	u1, u2 := f.newUser(t), f.newUser(t)
 	st := postgres.NewSalaryStore(f.pool)
+	wema := newAcct()
 
 	if _, err := st.Save(f.ctx, "00000000-0000-0000-0000-000000000000", wema); err == nil {
 		t.Fatal("an account for a user that does not exist was accepted")
@@ -100,6 +108,7 @@ func TestCreateSalaryAccountEndToEndOnPostgres(t *testing.T) {
 	c, err := secret.New(key)
 	must(t, err)
 	vault := postgres.NewIdentifierVault(f.pool)
+	wema := newAcct()
 	prov := &fixedProvider{acct: wema}
 	svc := &salaryacct.Service{
 		Gate: openGate{}, Provider: prov, Store: postgres.NewSalaryStore(f.pool), Vault: vault, Cipher: c,
