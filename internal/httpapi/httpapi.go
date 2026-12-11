@@ -48,6 +48,8 @@ type Deps struct {
 	Profiles  Profiles
 	// Transactions enables the transaction, receipt and statement endpoints.
 	Transactions Transactions
+	// Export enables GET /me/export.
+	Export Exporter
 	// Notifications enables the in-app notification endpoints.
 	Notifications Notifications
 	// RunNow enables the Run Now endpoints.
@@ -92,6 +94,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Transactions != nil && d.Identity != nil {
 		h.transactionRoutes(mux)
+	}
+	if d.Export != nil && d.Identity != nil {
+		h.exportRoutes(mux)
 	}
 	if d.Notifications != nil && d.Identity != nil {
 		h.notificationRoutes(mux)
