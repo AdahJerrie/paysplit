@@ -15,6 +15,7 @@ import (
 	"paysplit/internal/notifications"
 	"paysplit/internal/runnow"
 	"paysplit/internal/salaryacct"
+	"paysplit/internal/transactions"
 )
 
 // SessionCookie is the cookie that carries the session token.
@@ -116,6 +117,12 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
 	case errors.Is(err, kyc.ErrAlreadyVerified):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your identity is already verified"})
+	case errors.Is(err, transactions.ErrNotFound):
+		writeJSON(w, 404, errorBody{Error: "not_found"})
+	case errors.Is(err, transactions.ErrNoReceipt):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "a receipt is available once the transaction is successful"})
+	case errors.Is(err, transactions.ErrTooLarge):
+		writeJSON(w, 422, errorBody{Error: "validation", Message: "that period holds too many transactions for one statement, choose a shorter one"})
 	case errors.Is(err, notifications.ErrNotFound):
 		writeJSON(w, 404, errorBody{Error: "not_found"})
 	case errors.Is(err, runnow.ErrNothingToSplit):

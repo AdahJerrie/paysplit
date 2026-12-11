@@ -46,6 +46,8 @@ type Deps struct {
 	// Dashboard and Profiles enable GET /dashboard and GET/PUT /profile.
 	Dashboard Dashboard
 	Profiles  Profiles
+	// Transactions enables the transaction, receipt and statement endpoints.
+	Transactions Transactions
 	// Notifications enables the in-app notification endpoints.
 	Notifications Notifications
 	// RunNow enables the Run Now endpoints.
@@ -87,6 +89,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Profiles != nil && d.Identity != nil {
 		h.profileRoutes(mux)
+	}
+	if d.Transactions != nil && d.Identity != nil {
+		h.transactionRoutes(mux)
 	}
 	if d.Notifications != nil && d.Identity != nil {
 		h.notificationRoutes(mux)
