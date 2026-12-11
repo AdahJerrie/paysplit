@@ -126,3 +126,38 @@ func (q *Queries) ListHistoryCredits(ctx context.Context, arg ListHistoryCredits
 	}
 	return items, nil
 }
+
+const listUnsplitCredits = `-- name: ListUnsplitCredits :many
+SELECT c.id, c.amount_kobo, c.settled_at
+  FROM salary_credits c
+  LEFT JOIN split_executions e ON e.salary_credit_id = c.id
+ WHERE c.user_id = $1::uuid AND e.id IS NULL
+ ORDER BY c.settled_at, c.id
+`
+
+type ListUnsplitCreditsRow struct {
+	ID         string
+	AmountKobo int64
+	SettledAt  pgtype.Timestamptz
+}
+
+// Credits with no execution yet, oldest first: what Run Now can split.
+func (q *Queries) ListUnsplitCredits(ctx context.Context, userID string) ([]ListUnsplitCreditsRow, error) {
+	rows, err := q.db.Query(ctx, listUnsplitCredits, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnsplitCreditsRow
+	for rows.Next() {
+		var i ListUnsplitCreditsRow
+		if err := rows.Scan(&i.ID, &i.AmountKobo, &i.SettledAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -7,7 +7,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"paysplit/internal/history"
+	"paysplit/internal/money"
 	"paysplit/internal/platform/postgres/sqlcgen"
+	"paysplit/internal/runnow"
 )
 
 // HistoryStore reads a user's credits and how each was split.
@@ -55,6 +57,19 @@ func (s *HistoryStore) ListLines(ctx context.Context, userID string, executionID
 			l.CompletedAt = &t
 		}
 		out = append(out, l)
+	}
+	return out, nil
+}
+
+// Unsplit implements runnow.Credits: credits with no execution, oldest first.
+func (s *HistoryStore) Unsplit(ctx context.Context, userID string) ([]runnow.Credit, error) {
+	rows, err := s.q.ListUnsplitCredits(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list unsplit credits: %w", err)
+	}
+	out := make([]runnow.Credit, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, runnow.Credit{ID: r.ID, Amount: money.Kobo(r.AmountKobo), SettledAt: r.SettledAt.Time})
 	}
 	return out, nil
 }

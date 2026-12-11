@@ -22,3 +22,11 @@ SELECT l.execution_id, COALESCE(r.name, '')::text AS rule_name, l.destination_ty
   LEFT JOIN beneficiaries b ON l.destination_type = 'beneficiary' AND b.id = l.destination_id
  WHERE l.execution_id = ANY(($2::text[])::uuid[])
  ORDER BY l.execution_id, l.priority, l.created_at, l.id;
+
+-- name: ListUnsplitCredits :many
+-- Credits with no execution yet, oldest first: what Run Now can split.
+SELECT c.id, c.amount_kobo, c.settled_at
+  FROM salary_credits c
+  LEFT JOIN split_executions e ON e.salary_credit_id = c.id
+ WHERE c.user_id = $1::uuid AND e.id IS NULL
+ ORDER BY c.settled_at, c.id;

@@ -104,3 +104,24 @@ func TestHistoryStoreReturnsOnlyTheUsersCreditsNewestFirstWithTheirLines(t *test
 		t.Fatalf("%+v", pg)
 	}
 }
+
+func TestUnsplitCreditsAreTheUsersOwnWithNoExecutionOldestFirst(t *testing.T) {
+	f := newKYCFixture(t)
+	me, other := f.newUser(t), f.newUser(t)
+	st := postgres.NewHistoryStore(f.pool)
+	base := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+
+	newer, _ := f.seedCredit(t, me, 2_000_000, base.Add(48*time.Hour), "")
+	older, _ := f.seedCredit(t, me, 1_000_000, base, "")
+	f.seedCredit(t, me, 3_000_000, base.Add(24*time.Hour), "successful") // already split
+	f.seedCredit(t, other, 9_000_000, base, "")                          // someone else's
+
+	got, err := st.Unsplit(f.ctx, me)
+	must(t, err)
+	if len(got) != 2 || got[0].ID != older || got[1].ID != newer || got[0].Amount != 1_000_000 || !got[0].SettledAt.Equal(base) {
+		t.Fatalf("%+v", got)
+	}
+	if none, err := st.Unsplit(f.ctx, f.newUser(t)); err != nil || len(none) != 0 {
+		t.Fatalf("%+v %v", none, err)
+	}
+}
