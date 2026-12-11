@@ -415,6 +415,28 @@
       ]
     },
     {
+      "name": "History",
+      "item": [
+        {
+          "name": "GET /history - Salary credits with how each was split",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/history",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "history"
+              ]
+            },
+            "description": "Newest first. Query: limit (1-100, default 20) and offset (0 or more). status is the execution status, or awaiting_split if the credit has not been split yet. remainder_kobo is what stays in the salary account; failed, reversed and skipped lines do not count as allocated."
+          }
+        }
+      ]
+    },
+    {
       "name": "Wallets",
       "item": [
         {

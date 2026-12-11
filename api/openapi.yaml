@@ -662,6 +662,102 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /history:
+    get:
+      tags:
+      - History
+      summary: Salary credits with how each was split
+      operationId: get_history
+      description: 'Newest first. Query: limit (1-100, default 20) and offset (0 or more). status is the execution
+        status, or awaiting_split if the credit has not been split yet. remainder_kobo is what stays in the salary
+        account; failed, reversed and skipped lines do not count as allocated.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        credit_id:
+                          type: string
+                        amount_kobo:
+                          type: integer
+                        settled_at:
+                          type: string
+                        status:
+                          type: string
+                        source:
+                          type: string
+                        allocated_kobo:
+                          type: integer
+                        remainder_kobo:
+                          type: integer
+                        lines:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              rule:
+                                type: string
+                              destination_type:
+                                type: string
+                              destination:
+                                type: string
+                              priority:
+                                type: integer
+                              requested_kobo:
+                                type: integer
+                              available_kobo:
+                                type: integer
+                              status:
+                                type: string
+                              completed_at:
+                                type: string
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  has_more:
+                    type: boolean
+              example:
+                history:
+                - credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  amount_kobo: 50000000
+                  settled_at: '2026-12-11T09:00:00Z'
+                  status: successful
+                  source: automatic
+                  allocated_kobo: 20000000
+                  remainder_kobo: 30000000
+                  lines:
+                  - rule: Rent
+                    destination_type: wallet
+                    destination: Rent
+                    priority: 1
+                    requested_kobo: 10000000
+                    available_kobo: 50000000
+                    status: successful
+                    completed_at: '2026-12-11T09:00:01Z'
+                limit: 20
+                offset: 0
+                has_more: false
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /wallets:
     get:
       tags:
