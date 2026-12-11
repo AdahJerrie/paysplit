@@ -55,6 +55,8 @@ func NextStep(s kyc.Status) string {
 		return "your verification was not approved; contact support"
 	case kyc.ReverificationRequired:
 		return "verify your identity again"
+	case kyc.Approved:
+		return "create your salary account"
 	default:
 		return "complete identity verification"
 	}

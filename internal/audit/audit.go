@@ -17,29 +17,30 @@ import (
 type Action string
 
 const (
-	RuleCreated         Action = "rule_created"
-	RuleUpdated         Action = "rule_updated"
-	RuleActivated       Action = "rule_activated"
-	RulePaused          Action = "rule_paused"
-	RuleDeleted         Action = "rule_deleted"
-	BeneficiaryAdded    Action = "beneficiary_added"
-	BeneficiaryChanged  Action = "beneficiary_changed"
-	BeneficiaryRemoved  Action = "beneficiary_removed"
-	RunNowConfirmed     Action = "run_now_confirmed"
-	DisbursementQueued  Action = "disbursement_queued"
-	WalletToSalary      Action = "wallet_to_salary"
-	KYCResultRecorded   Action = "kyc_result_recorded"
-	KYCSandboxApproved  Action = "kyc_sandbox_approved"
-	AdminSignedIn       Action = "admin_signed_in"
-	AdminAction         Action = "admin_action"
-	AdminPayInTriggered Action = "admin_pay_in_triggered"
+	RuleCreated          Action = "rule_created"
+	RuleUpdated          Action = "rule_updated"
+	RuleActivated        Action = "rule_activated"
+	RulePaused           Action = "rule_paused"
+	RuleDeleted          Action = "rule_deleted"
+	BeneficiaryAdded     Action = "beneficiary_added"
+	BeneficiaryChanged   Action = "beneficiary_changed"
+	BeneficiaryRemoved   Action = "beneficiary_removed"
+	RunNowConfirmed      Action = "run_now_confirmed"
+	DisbursementQueued   Action = "disbursement_queued"
+	WalletToSalary       Action = "wallet_to_salary"
+	KYCResultRecorded    Action = "kyc_result_recorded"
+	KYCSandboxApproved   Action = "kyc_sandbox_approved"
+	SalaryAccountCreated Action = "salary_account_created"
+	AdminSignedIn        Action = "admin_signed_in"
+	AdminAction          Action = "admin_action"
+	AdminPayInTriggered  Action = "admin_pay_in_triggered"
 )
 
 var known = map[Action]bool{
 	RuleCreated: true, RuleUpdated: true, RuleActivated: true, RulePaused: true, RuleDeleted: true,
 	BeneficiaryAdded: true, BeneficiaryChanged: true, BeneficiaryRemoved: true,
 	RunNowConfirmed: true, DisbursementQueued: true, WalletToSalary: true,
-	KYCResultRecorded: true, KYCSandboxApproved: true, AdminSignedIn: true, AdminAction: true, AdminPayInTriggered: true,
+	KYCResultRecorded: true, KYCSandboxApproved: true, SalaryAccountCreated: true, AdminSignedIn: true, AdminAction: true, AdminPayInTriggered: true,
 }
 
 // Meta is the detail of an event: ids, statuses, counts and amounts in kobo.

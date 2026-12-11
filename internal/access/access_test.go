@@ -141,8 +141,14 @@ func TestEmailAndSessionComeBeforeKYC(t *testing.T) {
 	}
 }
 
+func TestAnApprovedUserIsToldToCreateTheSalaryAccount(t *testing.T) {
+	if got := access.NextStep(kyc.Approved); got != "create your salary account" {
+		t.Fatalf("next step %q", got)
+	}
+}
+
 func TestEveryStatusHasANextStep(t *testing.T) {
-	for _, s := range []kyc.Status{kyc.NotStarted, kyc.InProgress, kyc.PendingReview, kyc.ActionRequired, kyc.Rejected, kyc.ReverificationRequired, "unknown"} {
+	for _, s := range []kyc.Status{kyc.NotStarted, kyc.InProgress, kyc.PendingReview, kyc.ActionRequired, kyc.Rejected, kyc.ReverificationRequired, kyc.Approved, "unknown"} {
 		if access.NextStep(s) == "" {
 			t.Errorf("no next step for %q", s)
 		}
