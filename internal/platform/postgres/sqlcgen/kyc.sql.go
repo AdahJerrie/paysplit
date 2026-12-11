@@ -91,3 +91,38 @@ func (q *Queries) UpdateKYCProfile(ctx context.Context, arg UpdateKYCProfilePara
 	)
 	return err
 }
+
+const getKYCIdentifier = `-- name: GetKYCIdentifier :one
+SELECT user_id, id_type, id_enc, created_at, updated_at FROM kyc_identifiers WHERE user_id = $1
+`
+
+func (q *Queries) GetKYCIdentifier(ctx context.Context, userID string) (KycIdentifier, error) {
+	row := q.db.QueryRow(ctx, getKYCIdentifier, userID)
+	var i KycIdentifier
+	err := row.Scan(
+		&i.UserID,
+		&i.IDType,
+		&i.IDEnc,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertKYCIdentifier = `-- name: UpsertKYCIdentifier :exec
+INSERT INTO kyc_identifiers (user_id, id_type, id_enc) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE
+   SET id_type = EXCLUDED.id_type, id_enc = EXCLUDED.id_enc, updated_at = now()
+`
+
+type UpsertKYCIdentifierParams struct {
+	UserID string
+	IDType string
+	IDEnc  string
+}
+
+// The encrypted identifier that passed verification; a later pass replaces it.
+func (q *Queries) UpsertKYCIdentifier(ctx context.Context, arg UpsertKYCIdentifierParams) error {
+	_, err := q.db.Exec(ctx, upsertKYCIdentifier, arg.UserID, arg.IDType, arg.IDEnc)
+	return err
+}

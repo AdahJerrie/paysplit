@@ -17,3 +17,12 @@ UPDATE kyc_profiles
        status = sqlc.arg('status'), identity_ref = sqlc.arg('identity_ref'),
        liveness_ref = sqlc.arg('liveness_ref'), updated_at = now()
  WHERE user_id = sqlc.arg('user_id');
+
+-- name: UpsertKYCIdentifier :exec
+-- The encrypted identifier that passed verification; a later pass replaces it.
+INSERT INTO kyc_identifiers (user_id, id_type, id_enc) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE
+   SET id_type = EXCLUDED.id_type, id_enc = EXCLUDED.id_enc, updated_at = now();
+
+-- name: GetKYCIdentifier :one
+SELECT user_id, id_type, id_enc, created_at, updated_at FROM kyc_identifiers WHERE user_id = $1;
