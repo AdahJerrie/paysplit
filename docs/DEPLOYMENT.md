@@ -14,6 +14,7 @@ One Render web service runs everything (API, transfer worker, email worker, reco
 | `DATABASE_URL` | Neon, step 1 |
 | `FIELD_ENCRYPTION_KEY` | `openssl rand -base64 32`. Keep a copy somewhere safe: if it is lost, stored beneficiary account numbers cannot be read. |
 | `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_CONTRACT_CODE`, `MONNIFY_SOURCE_ACCOUNT` | Monnify sandbox dashboard |
+| `BYTID_API_KEY` | Bytid dashboard (test key). Optional; without it the `/kyc` endpoints are off. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend dashboard. `EMAIL_FROM` looks like `PaySplit <noreply@yourdomain>`. Without a verified domain Resend only delivers to your own address. |
 | `APP_BASE_URL` | The web app's address, no trailing slash. With no web app yet, use the API's own URL. |
 
@@ -29,7 +30,7 @@ Never commit any of these. `.env` is git-ignored; on Render they live in the das
 ## 4. Check it
 
 ```bash
-BASE=https://paysplit-api.onrender.com        # your service URL
+BASE=https://paysplit-api-8xpt.onrender.com       # your service URL
 curl -s $BASE/health                           # {"status":"ok"}
 ```
 
@@ -60,6 +61,12 @@ curl -s -X POST $BASE/auth/register -H "$H" -d '{
 curl -s -X POST $BASE/auth/verify-email -H "$H" -d '{"token":"PASTE_TOKEN"}'
 curl -s -c jar -X POST $BASE/auth/login -H "$H" -d '{"email":"you@example.com","password":"correct horse 42"}'
 curl -s -b jar $BASE/me
+
+# Identity: a real BVN lookup against the sandbox (use a Bytid test BVN whose
+# name matches the one you registered with), then the sandbox-only liveness skip.
+curl -s -b jar -X POST $BASE/kyc/identity -H "$H" -d '{"bvn":"22212345678"}'
+curl -s -b jar -X POST $BASE/kyc/sandbox-approve
+curl -s -b jar $BASE/kyc/status                  # "approved"
 
 curl -s -b jar -X POST $BASE/wallets -H "$H" -d '{"name":"Rent","category":"rent","target_kobo":0}'
 curl -s -b jar -X POST $BASE/beneficiaries -H "$H" -d '{
