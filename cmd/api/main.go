@@ -22,6 +22,7 @@ import (
 	"paysplit/internal/catalog"
 	"paysplit/internal/config"
 	"paysplit/internal/email"
+	"paysplit/internal/history"
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
@@ -171,7 +172,7 @@ func run(log *slog.Logger) error {
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: &history.Service{Store: postgres.NewHistoryStore(pool)}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
