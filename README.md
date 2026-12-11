@@ -9,7 +9,7 @@ Most people split their pay by hand: send rent, send family, move some to saving
 The hard part is not the splitting, it is **never losing or duplicating money**: a webhook can arrive twice, a transfer can time out after it was sent, a server can stop halfway. The design is built around those cases (see section 3 and 13).
 
 - **Live API:** https://paysplit-api-8xpt.onrender.com (free tier; the first request after idle takes a while)
-- **Demo:** *add video link here*
+- **Demo:** *https://drive.google.com/file/d/1I9EIesno-ii_Bm5wBdsZd91xy-HqGM1X/view?usp=sharing*
 
 ## 2. Key Features
 
@@ -138,7 +138,7 @@ The integration tests truncate tables and the suite is run against a database th
 
 ## 11. Demo
 
-[`docs/DEMO.md`](docs/DEMO.md) is a ten-minute scripted run against the live API: sign up, identity gate, salary account, rules, a signed pay-in sent by `scripts/simulate-payin.sh` (Monnify's simulator was not available), the split, and a replay that changes nothing. Video: *add link here*.
+[`docs/DEMO.md`](docs/DEMO.md) is a ten-minute scripted run against the live API: sign up, identity gate, salary account, rules, a signed pay-in sent by `scripts/simulate-payin.sh` (Monnify's simulator was not available), the split, and a replay that changes nothing. Video: *https://drive.google.com/file/d/1I9EIesno-ii_Bm5wBdsZd91xy-HqGM1X/view?usp=sharing*.
 
 ## 12. Tool Choices
 
