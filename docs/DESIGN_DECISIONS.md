@@ -353,3 +353,14 @@
 - **Refused:** a Run Now that picks the credit itself at confirm time (the user might confirm a different amount than they previewed); running the split outside the unique-execution rule; marking notifications read by anyone but the owner.
 - **Assumptions to confirm:** Run Now only covers whole unsplit credits, not "unallocated funds" left after skipped rules (one execution per credit, PRD FR-18).
 - **Not built yet:** notification preferences, email for manual runs, a count-only unread endpoint.
+
+## ADR-024: Profile and dashboard: the expected salary date is an estimate computed in Lagos time; the dashboard only reads
+
+- **Decision:**
+  1. **`user_profiles`** (migration 00012): one row per user with country (two letters), phone (E.164, enforced by a CHECK) and an optional expected salary day (1 to 31). `PUT /profile` needs a verified email and normalises Nigerian numbers to `+234...`; other countries must give E.164.
+  2. **`profile.NextExpected`** is a pure function: this month's date if it is today or later, otherwise next month's, with a day past a month's end clamped to its last day (31 in February is 28 or 29). Dates are WAT calendar dates (a fixed UTC+1 zone; Nigeria has no daylight saving). It only feeds display; nothing in the split path reads it (PRD FR-08).
+  3. **`GET /dashboard`** (`internal/dashboard`) reads through ports: KYC status, profile, salary account, ledger balances (salary account, all live wallets), the last five credits, unread count. `salary_awaited` is true only when this month's expected day has passed with no credit this month. `prompts` lists the next actions in a fixed order. Absent parts are `null`, not missing keys.
+- **Why:** FR-03, FR-08, FR-21, FR-25. A client needs one call for the home screen, and every figure has to agree with the ledger.
+- **Refused:** a scheduler that splits on the expected date (the PRD forbids it); storing balances on the profile or dashboard; local-time zone database lookups (a fixed zone is exact for Nigeria and avoids a tzdata dependency).
+- **Assumptions to confirm:** other countries are accepted with any E.164 number (no per-country format table); the "this month" window for `salary_awaited` uses the last five credits only.
+- **Not built yet:** profile edit confirmation for sensitive changes, account closure, per-country phone rules beyond Nigeria.

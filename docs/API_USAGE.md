@@ -91,7 +91,11 @@ Wallet categories: `savings, emergency, rent, bills, education, travel, investme
 
 `GET /history?limit=20&offset=0` returns the user's salary credits, newest first. Each has `amount_kobo`, `status` (the split's status, or `awaiting_split`), `allocated_kobo`, `remainder_kobo` (what stays in the salary account) and `lines`: one per rule, with `requested_kobo`, `available_kobo` and a status of `pending`, `successful`, `failed`, `skipped_insufficient_funds` or `reversed`. Failed, reversed and skipped lines are shown but are not counted as allocated. `limit` is 1 to 100; `has_more` says whether another page exists.
 
-## 6. Run Now
+## 6. Profile and dashboard
+
+`PUT /profile` saves `country` (two letters), `phone` (Nigerian numbers such as `08012345678` are stored as `+2348012345678`) and an optional `expected_salary_day` (1 to 31; a day past a month's end uses its last day). `GET /dashboard` returns the KYC status and next step, profile, salary account, `salary_balance_kobo` and `wallet_total_kobo` (both from the ledger), `expected_salary_date` (an estimate: `expected_salary_is_estimate` is always true), `salary_awaited`, `unread_notifications`, the last five credits and `prompts`, a list of what the user still has to do. The expected date never triggers a split; only a confirmed salary credit does.
+
+## 6b. Run Now
 
 A salary credit is split automatically when it arrives, but not if the user was not yet approved or had no active rules. Those credits show in `/history` as `awaiting_split`. `GET /run-now/preview` shows what the oldest one would become (nothing is recorded). `POST /run-now` with `{"credit_id": "..."}` splits that credit now, recorded as `manual`. It needs approved KYC; a credit that is not yours, or was already split, is a 404; no active rules is a 409.
 

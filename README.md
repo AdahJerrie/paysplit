@@ -96,7 +96,7 @@ The API, the transfer worker, the email worker and the reconciliation sweep run 
 
 ## 8. API Documentation
 
-- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 34 endpoints.
+- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 37 endpoints.
 - [`postman/collection.json`](postman/collection.json): the same endpoints as a Postman collection.
 - [`docs/API_USAGE.md`](docs/API_USAGE.md): `curl` walkthrough, conventions and the error table.
 
@@ -106,6 +106,7 @@ The API, the transfer worker, the email worker and the reconciliation sweep run 
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password`; `GET /me` | account lifecycle |
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
 | `POST /salary-account`, `GET /salary-account` | the user's reserved bank account |
+| `GET /dashboard`, `GET`/`PUT /profile` | one-screen summary; country, phone and expected salary day |
 | `GET /run-now/preview`, `POST /run-now` | split a credit that was not split automatically (preview, then confirm) |
 | `GET /notifications`, `POST /notifications/{id}/read` | in-app notifications |
 | `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
