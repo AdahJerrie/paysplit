@@ -39,6 +39,7 @@ import (
 	"paysplit/internal/salaryacct"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
+	"paysplit/internal/transactions"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
 )
@@ -197,6 +198,7 @@ func run(log *slog.Logger) error {
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
 			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: historySvc,
 			Dashboard: dashSvc, Profiles: profileSvc,
+			Transactions:  &transactions.Service{Store: postgres.NewTransactionStore(pool)},
 			Notifications: &notifications.Service{Store: postgres.NewNotificationStore(pool)},
 			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
