@@ -89,7 +89,7 @@ func TestOrdinaryKeysAreNotMistakenForPersonalData(t *testing.T) {
 func TestEveryNamedActionIsAccepted(t *testing.T) {
 	for _, a := range []audit.Action{audit.RuleCreated, audit.RuleUpdated, audit.RuleActivated, audit.RulePaused, audit.RuleDeleted,
 		audit.BeneficiaryAdded, audit.BeneficiaryChanged, audit.BeneficiaryRemoved, audit.RunNowConfirmed, audit.DisbursementQueued,
-		audit.WalletToSalary, audit.KYCResultRecorded, audit.AdminSignedIn, audit.AdminAction, audit.AdminPayInTriggered} {
+		audit.WalletToSalary, audit.KYCResultRecorded, audit.AdminSignedIn, audit.AdminAction, audit.AdminPayInTriggered, audit.DataExported} {
 		if err := (audit.Recorder{Sink: &sink{}}).Record(context.Background(), "u", a, nil); err != nil {
 			t.Errorf("%s: %v", a, err)
 		}
