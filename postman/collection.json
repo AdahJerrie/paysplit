@@ -507,6 +507,94 @@
       ]
     },
     {
+      "name": "Transactions",
+      "item": [
+        {
+          "name": "GET /transactions - Flat list of money movements, newest first",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transactions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions"
+              ]
+            },
+            "description": "Types: salary_received, wallet_allocation, beneficiary_transfer. Statuses: pending, successful, failed, reversed. Query: type, status, destination_id, from and to (YYYY-MM-DD, both days included, Lagos time), q (reference or description), limit (1-100), offset. Skipped rules are not transactions; see /history."
+          }
+        },
+        {
+          "name": "GET /transactions/{id} - One transaction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transactions/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "description": "The id is the one in the list (cr_... for a salary credit, ln_... for an allocation or transfer)."
+          }
+        },
+        {
+          "name": "GET /transactions/{id}/receipt - Receipt for a successful transaction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transactions/:id/receipt",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                ":id",
+                "receipt"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "description": "409 until the transaction is successful."
+          }
+        },
+        {
+          "name": "GET /statements - CSV statement for a period",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/statements",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "statements"
+              ]
+            },
+            "description": "Query: from and to (YYYY-MM-DD, required, at most 366 days apart), format=csv. Downloads a CSV: a header, one row per transaction oldest first, then totals (received, allocated, pending) that equal the sums of the rows. Amounts are in naira with two decimals and in kobo."
+          }
+        }
+      ]
+    },
+    {
       "name": "Notifications",
       "item": [
         {

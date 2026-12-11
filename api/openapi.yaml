@@ -947,6 +947,280 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /transactions:
+    get:
+      tags:
+      - Transactions
+      summary: Flat list of money movements, newest first
+      operationId: get_transactions
+      description: 'Types: salary_received, wallet_allocation, beneficiary_transfer. Statuses: pending, successful,
+        failed, reversed. Query: type, status, destination_id, from and to (YYYY-MM-DD, both days included, Lagos
+        time), q (reference or description), limit (1-100), offset. Skipped rules are not transactions; see /history.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transactions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        type:
+                          type: string
+                        status:
+                          type: string
+                        reference:
+                          type: string
+                        amount_kobo:
+                          type: integer
+                        occurred_at:
+                          type: string
+                        description:
+                          type: string
+                        destination_id:
+                          type: string
+                        destination:
+                          type: string
+                        rule:
+                          type: string
+                        credit_id:
+                          type: string
+                        execution_id:
+                          type: string
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  has_more:
+                    type: boolean
+              example:
+                transactions:
+                - id: ln_0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  type: wallet_allocation
+                  status: successful
+                  reference: ps_3f9a1c7e5b2d4a60918c7d5e4f3b2a10
+                  amount_kobo: 10000000
+                  occurred_at: '2026-12-11T09:00:01Z'
+                  description: Allocation to Rent
+                  destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  destination: Rent
+                  rule: Rent
+                  credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  execution_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                limit: 20
+                offset: 0
+                has_more: false
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /transactions/{id}:
+    get:
+      tags:
+      - Transactions
+      summary: One transaction
+      operationId: get_transactions_id
+      description: The id is the one in the list (cr_... for a salary credit, ln_... for an allocation or transfer).
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transaction:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reference:
+                        type: string
+                      amount_kobo:
+                        type: integer
+                      occurred_at:
+                        type: string
+                      description:
+                        type: string
+                      destination_id:
+                        type: string
+                      destination:
+                        type: string
+                      rule:
+                        type: string
+                      credit_id:
+                        type: string
+                      execution_id:
+                        type: string
+                  receipt_available:
+                    type: boolean
+              example:
+                transaction:
+                  id: ln_0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  type: wallet_allocation
+                  status: successful
+                  reference: ps_3f9a1c7e5b2d4a60918c7d5e4f3b2a10
+                  amount_kobo: 10000000
+                  occurred_at: '2026-12-11T09:00:01Z'
+                  description: Allocation to Rent
+                  destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  destination: Rent
+                  rule: Rent
+                  credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  execution_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                receipt_available: true
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /transactions/{id}/receipt:
+    get:
+      tags:
+      - Transactions
+      summary: Receipt for a successful transaction
+      operationId: get_transactions_id_receipt
+      description: 409 until the transaction is successful.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  receipt_number:
+                    type: string
+                  type:
+                    type: string
+                  status:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  currency:
+                    type: string
+                  date:
+                    type: string
+                  description:
+                    type: string
+                  destination:
+                    type: string
+                  rule:
+                    type: string
+                  transaction_id:
+                    type: string
+                  execution_id:
+                    type: string
+              example:
+                receipt_number: ps_3f9a1c7e5b2d4a60918c7d5e4f3b2a10
+                type: wallet allocation
+                status: successful
+                amount_kobo: 10000000
+                currency: NGN
+                date: '2026-12-11T09:00:01Z'
+                description: Allocation to Rent
+                destination: Rent
+                rule: Rent
+                transaction_id: ln_0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                execution_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /statements:
+    get:
+      tags:
+      - Transactions
+      summary: CSV statement for a period
+      operationId: get_statements
+      description: 'Query: from and to (YYYY-MM-DD, required, at most 366 days apart), format=csv. Downloads a CSV:
+        a header, one row per transaction oldest first, then totals (received, allocated, pending) that equal the
+        sums of the rows. Amounts are in naira with two decimals and in kobo.'
+      responses:
+        '200':
+          description: CSV file download
+          content:
+            text/csv:
+              schema:
+                type: string
+              example: PaySplit statement,2026-12-01,2026-12-31,currency NGN\ndate,reference,type,description,status,amount_ngn,amount_kobo\n
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /notifications:
     get:
       tags:
