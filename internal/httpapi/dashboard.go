@@ -83,7 +83,7 @@ func (h *handlers) dashboardGet(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 	out := map[string]any{
-		"kyc":                         map[string]any{"status": string(v.KYCStatus), "next_step": v.KYCNextStep},
+		"kyc":                         dashboardKYC(v),
 		"salary_balance_kobo":         v.SalaryBalance,
 		"wallet_total_kobo":           v.WalletTotal,
 		"unread_notifications":        v.UnreadNotification,
@@ -116,4 +116,13 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// dashboardKYC leaves next_step out once there is nothing left to do.
+func dashboardKYC(v dashboard.View) map[string]any {
+	m := map[string]any{"status": string(v.KYCStatus)}
+	if v.KYCNextStep != "" {
+		m["next_step"] = v.KYCNextStep
+	}
+	return m
 }

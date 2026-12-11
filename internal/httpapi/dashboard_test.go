@@ -133,3 +133,15 @@ func TestProfileErrorsMap(t *testing.T) {
 		t.Fatalf("%d", rec.Code)
 	}
 }
+
+func TestDashboardOmitsNextStepWhenThereIsNone(t *testing.T) {
+	r, f, _ := dashRig()
+	f.v = dashboard.View{KYCStatus: kyc.Approved}
+	if b := r.call("GET", "/dashboard", "", true).Body.String(); strings.Contains(b, "next_step") || !strings.Contains(b, `"kyc":{"status":"approved"}`) {
+		t.Fatalf("%s", b)
+	}
+	f.v = dashboard.View{KYCStatus: kyc.InProgress, KYCNextStep: "finish the liveness check"}
+	if b := r.call("GET", "/dashboard", "", true).Body.String(); !strings.Contains(b, `"next_step":"finish the liveness check"`) {
+		t.Fatalf("%s", b)
+	}
+}

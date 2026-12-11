@@ -187,3 +187,21 @@ func mk(f func(*dashboard.Service)) *dashboard.Service {
 	f(s)
 	return s
 }
+
+func TestNextStepIsClearedOnceVerifiedAndHavingASalaryAccount(t *testing.T) {
+	s, _, _ := rig() // approved, with a salary account
+	v, err := s.Get(context.Background(), user)
+	if err != nil || v.KYCNextStep != "" {
+		t.Fatalf("next step %q err %v, want none", v.KYCNextStep, err)
+	}
+	s.Salary = salary{err: salaryacct.ErrNotFound}
+	v, _ = s.Get(context.Background(), user)
+	if v.KYCNextStep != "next:approved" {
+		t.Fatalf("approved without an account must still point the way, got %q", v.KYCNextStep)
+	}
+	s2, _, _ := rig()
+	s2.KYC = kycFake{s: kyc.InProgress}
+	if v, _ := s2.Get(context.Background(), user); v.KYCNextStep != "next:in_progress" {
+		t.Fatalf("unapproved user lost their next step: %q", v.KYCNextStep)
+	}
+}

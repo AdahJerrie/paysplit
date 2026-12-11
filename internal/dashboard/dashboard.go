@@ -121,6 +121,10 @@ func (s *Service) Get(ctx context.Context, p identity.Principal) (View, error) {
 			v.SalaryAwaited = !settledSince(pg.Credits, this.AddDate(0, 0, -this.Day()+1))
 		}
 	}
+	if st == kyc.Approved && v.Salary != nil {
+		// Nothing is left to do for verification or the account.
+		v.KYCNextStep = ""
+	}
 	v.Prompts = prompts(v, found)
 	return v, nil
 }
