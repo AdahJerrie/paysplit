@@ -372,8 +372,8 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 		})
 	}
 
-	body := fmt.Sprintf("₦%s received: %d of %d rules paid, %d transfers in progress.",
-		money.FormatNaira(credit.Amount), paidNow, len(steps), inFlight)
+	body := fmt.Sprintf("₦%s received: %d of %s paid, %s in progress.",
+		money.FormatNaira(credit.Amount), paidNow, count(len(steps), "rule", "rules"), count(inFlight, "transfer", "transfers"))
 	if err := tx.Notify(ctx, Notification{
 		UserID: credit.UserID, Kind: NotifySplitExecuted, Title: "Salary split", Body: body,
 		Metadata: map[string]any{"execution_id": execID, "status": string(status)},
@@ -402,4 +402,12 @@ func (s *Service) alertSkipped(ctx context.Context, tx Tx, credit Credit, execID
 		return err
 	}
 	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail, Key: "email:insufficient_funds:" + l.IdempotencyKey, Payload: job})
+}
+
+// count writes "1 rule", "2 rules".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

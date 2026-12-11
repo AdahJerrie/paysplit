@@ -372,3 +372,35 @@ func TestExecuteConservesMoney(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitNotificationReadsCorrectlyForOneOrManyItems(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rules []allocation.Rule
+		want  string
+	}{
+		{"one rule paid, one transfer", []allocation.Rule{
+			wallet("savings", 1, "savings", 100_000), bank("mother", 2, 100_000)},
+			"₦600000.00 received: 1 of 2 rules paid, 1 transfer in progress."},
+		{"single wallet rule", []allocation.Rule{wallet("savings", 1, "savings", 100_000)},
+			"₦600000.00 received: 1 of 1 rule paid, 0 transfers in progress."},
+		{"two transfers", []allocation.Rule{bank("mother", 1, 100_000), bank("brother", 2, 50_000)},
+			"₦600000.00 received: 0 of 2 rules paid, 2 transfers in progress."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, 600_000)
+			if _, err := e.svc.Execute(context.Background(), "credit-1", tc.rules, split.TriggerAutomatic); err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range e.db.Notes {
+				if n.Kind == split.NotifySplitExecuted {
+					if n.Body != tc.want {
+						t.Fatalf("body = %q\nwant   %q", n.Body, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("no split notification")
+		})
+	}
+}
