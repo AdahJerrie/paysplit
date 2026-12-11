@@ -3,7 +3,8 @@
 Every tool is free and runs in a sandbox. No real money moves.
 
 ## Payments: Monnify (sandbox)
-- **Does:** permanent virtual accounts for salary, bank transfers out, account-name lookup, signed webhooks.
+- **Does:** permanent virtual (reserved) accounts for salary, bank transfers out, account-name lookup, signed webhooks.
+- **Built and used:** reserved accounts (`POST /api/v2/bank-transfer/reserved-accounts`, reference = user id, looked up again if a create fails), single transfers, and signed pay-in and disbursement webhooks.
 - **Why:** the PaySplit flow needs transfers to beneficiaries. Paystack was tried first and its test API refused them with "cannot initiate third party payouts as a starter business", which needs a registered business. Monnify's sandbox opens with just an email and, in a real check, accepted a transfer request and a login.
 - **Fit:** a permanent account needs a BVN or NIN, which matches PaySplit creating salary accounts only after KYC is approved.
 - **Refused:**
@@ -11,14 +12,16 @@ Every tool is free and runs in a sandbox. No real money moves.
   - Flutterwave: transfer calls only work from whitelisted static IPs, awkward on free hosting; kept as backup.
 - **Known gaps:**
   - Transfers return PENDING_AUTHORIZATION because OTP is on. Support must switch it off before the demo.
-  - The Monnify bank simulator page did not load, so a simulated pay-in is not yet proven.
+  - The Monnify bank simulator page did not load, so `scripts/simulate-payin.sh` sends a correctly signed pay-in webhook instead. It exercises the real signature check, inbox, credit and split path; it does not exercise Monnify itself.
 - **Cost:** free sandbox.
 
 ## KYC: Bytid (sandbox)
 - **Does:** BVN and NIN lookup, face match, liveness, one REST API.
 - **Why:** its sandbox is free and open from sign-up. Prembly needed business email and details, and Dojah did not respond.
 - **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
-- **Port:** hidden behind `VerificationProvider`, so the vendor can change without touching core code.
+- **Built and used:** the BVN lookup (`POST /v1/identity/bvn`), passing only when Bytid says `verified` and both the first and last name match.
+- **Port:** hidden behind the `kyc.Provider` interface, so the vendor can change without touching core code.
+- **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it against a non-sandbox Monnify.
 - **Cost:** free sandbox.
 
 ## Database: PostgreSQL on Neon
@@ -32,4 +35,5 @@ Every tool is free and runs in a sandbox. No real money moves.
 - **Refused:** Cloudflare email (free plan only reaches verified addresses).
 
 ## Hosting: Render (at shipping time)
-- Free tier. It sleeps when idle, which pauses the reconcile loop.
+- Free tier, native Go build; the build step also runs the migrations. It sleeps when idle, which pauses the workers until the next request or webhook retry.
+- **Neon note:** use the **direct** connection string. The pooled one (PgBouncer) breaks prepared statements and the migration tool.

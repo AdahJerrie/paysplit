@@ -46,48 +46,15 @@ https://<your-service>.onrender.com/webhooks/monnify
 
 Requests without a valid `monnify-signature` get a 401 and are not recorded.
 
-## 6. Smoke test with curl
+## 6. Smoke test
 
-The session is a cookie, so keep a cookie jar (`-c` saves it, `-b` sends it). Passwords need 10 to 128 characters with a letter and a number.
+`curl` examples for every endpoint are in [`API_USAGE.md`](API_USAGE.md), and a ten-minute scripted run of the whole flow (sign up, identity, salary account, rules, simulated pay-in, replay) is in [`DEMO.md`](DEMO.md). After a deploy, at minimum:
 
 ```bash
-H='Content-Type: application/json'
-
-curl -s -X POST $BASE/auth/register -H "$H" -d '{
-  "first_name":"Ada","last_name":"Obi","email":"you@example.com",
-  "password":"correct horse 42","confirm_password":"correct horse 42"}'
-# 202. The verification email arrives; copy the token from its link.
-
-curl -s -X POST $BASE/auth/verify-email -H "$H" -d '{"token":"PASTE_TOKEN"}'
-curl -s -c jar -X POST $BASE/auth/login -H "$H" -d '{"email":"you@example.com","password":"correct horse 42"}'
-curl -s -b jar $BASE/me
-
-# Identity: a real BVN lookup against the sandbox (use a Bytid test BVN whose
-# name matches the one you registered with), then the sandbox-only liveness skip.
-curl -s -b jar -X POST $BASE/kyc/identity -H "$H" -d '{"bvn":"22212345678"}'
-curl -s -b jar -X POST $BASE/kyc/sandbox-approve
-curl -s -b jar $BASE/kyc/status                  # "approved"
-
-# The reserved bank account to give an employer (needs MONNIFY_CONTRACT_CODE).
-curl -s -b jar -X POST $BASE/salary-account      # 201, then 200 with the same account
-curl -s -b jar $BASE/salary-account
-
-# Pretend the employer paid it. USER_ID is "user_id" from GET /me.
-curl -s -b jar $BASE/me
-MONNIFY_SECRET_KEY=... BASE=$BASE scripts/simulate-payin.sh USER_ID 50000
-
-curl -s -b jar -X POST $BASE/wallets -H "$H" -d '{"name":"Rent","category":"rent","target_kobo":0}'
-curl -s -b jar -X POST $BASE/beneficiaries -H "$H" -d '{
-  "name":"Mum","category":"family","bank_code":"058","bank_name":"GTBank",
-  "account_number":"0123456789","account_name":"A MUM"}'
-curl -s -b jar -X POST $BASE/rules -H "$H" -d '{
-  "name":"Rent pot","destination_type":"wallet","destination_id":"WALLET_ID",
-  "method":"percentage","bps":2000,"priority":1}'
-curl -s -b jar $BASE/wallets
-curl -s -b jar -X POST $BASE/auth/logout
+curl -s $BASE/health      # {"status":"ok"}
 ```
 
-Amounts are integer kobo (`amount_kobo: 5000000` is ₦50,000). Percentages are basis points (`2000` is 20%). Activating a rule needs approved KYC.
+For the demo, set `BYTID_API_KEY` and `MONNIFY_CONTRACT_CODE`, and leave `KYC_SANDBOX_APPROVE=true` (sandbox only; delete it before using real providers).
 
 ## 7. Free-tier behaviour to know about
 
