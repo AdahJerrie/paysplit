@@ -43,6 +43,10 @@ type Deps struct {
 	// liveness shortcut; the config allows it only against sandbox providers.
 	KYC        KYC
 	KYCSandbox bool
+	// Notifications enables the in-app notification endpoints.
+	Notifications Notifications
+	// RunNow enables the Run Now endpoints.
+	RunNow RunNow
 	// Salary enables the salary account endpoints.
 	Salary SalaryAccounts
 	// History enables GET /history.
@@ -74,6 +78,12 @@ func New(d Deps) http.Handler {
 	}
 	if d.History != nil && d.Identity != nil {
 		h.historyRoutes(mux)
+	}
+	if d.Notifications != nil && d.Identity != nil {
+		h.notificationRoutes(mux)
+	}
+	if d.RunNow != nil && d.Identity != nil {
+		h.runNowRoutes(mux)
 	}
 	if d.Salary != nil && d.Identity != nil {
 		h.salaryRoutes(mux)

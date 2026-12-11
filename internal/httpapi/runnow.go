@@ -1,0 +1,70 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"paysplit/internal/identity"
+	"paysplit/internal/runnow"
+)
+
+// RunNow is what the Run Now endpoints need from runnow.Service.
+type RunNow interface {
+	Preview(ctx context.Context, p identity.Principal) (runnow.Preview, error)
+	Confirm(ctx context.Context, p identity.Principal, creditID string) (runnow.Outcome, error)
+}
+
+func (h *handlers) runNowRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /run-now/preview", h.require(h.runNowPreview))
+	mux.HandleFunc("POST /run-now", h.require(h.runNowConfirm))
+}
+
+type runNowLineJSON struct {
+	Rule            string `json:"rule,omitempty"`
+	DestinationType string `json:"destination_type,omitempty"`
+	Destination     string `json:"destination,omitempty"`
+	Priority        int    `json:"priority,omitempty"`
+	RequestedKobo   int64  `json:"requested_kobo"`
+	AvailableKobo   int64  `json:"available_kobo"`
+	Status          string `json:"status"`
+}
+
+func runNowLines(ls []runnow.Line) []runNowLineJSON {
+	out := make([]runNowLineJSON, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, runNowLineJSON{l.Rule, l.DestinationType, l.Destination, l.Priority, int64(l.Requested), int64(l.Available), l.Status})
+	}
+	return out
+}
+
+func (h *handlers) runNowPreview(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	pv, err := h.RunNow.Preview(r.Context(), p)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"credit_id": pv.CreditID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
+		"lines": runNowLines(pv.Lines), "allocated_kobo": int64(pv.Allocated), "remainder_kobo": int64(pv.Remainder), "status": pv.Status,
+	})
+}
+
+func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	var in struct {
+		CreditID string `json:"credit_id"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	o, err := h.RunNow.Confirm(r.Context(), p, in.CreditID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"credit_id": o.CreditID, "execution_id": o.ExecutionID, "status": o.Status, "source": "manual",
+		"remainder_kobo": int64(o.Remainder), "lines": runNowLines(o.Lines),
+	})
+}

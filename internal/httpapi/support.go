@@ -12,6 +12,8 @@ import (
 	"paysplit/internal/catalog"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/notifications"
+	"paysplit/internal/runnow"
 	"paysplit/internal/salaryacct"
 )
 
@@ -114,6 +116,12 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
 	case errors.Is(err, kyc.ErrAlreadyVerified):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your identity is already verified"})
+	case errors.Is(err, notifications.ErrNotFound):
+		writeJSON(w, 404, errorBody{Error: "not_found"})
+	case errors.Is(err, runnow.ErrNothingToSplit):
+		writeJSON(w, 404, errorBody{Error: "not_found", Message: "no salary credit is waiting to be split"})
+	case errors.Is(err, runnow.ErrNoRules):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "you have no active split rules, activate a rule first"})
 	case errors.Is(err, salaryacct.ErrNotFound):
 		writeJSON(w, 404, errorBody{Error: "not_found", Message: "you have no salary account yet"})
 	case errors.Is(err, salaryacct.ErrRejected):
