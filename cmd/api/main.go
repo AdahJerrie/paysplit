@@ -39,6 +39,7 @@ import (
 	"paysplit/internal/salaryacct"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
+	"paysplit/internal/sweep"
 	"paysplit/internal/transactions"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
@@ -137,6 +138,19 @@ func run(log *slog.Logger) error {
 		},
 	}
 
+	catchUp := &sweep.Sweeper{
+		Store: postgres.NewSweepStore(pool), Rules: postgres.NewActiveRulesSource(pool),
+		Eligibility: tracker, Splitter: splitSvc, Clock: clock,
+		OnSweep: func(r sweep.Report, err error) {
+			if err != nil {
+				log.Error("missed-run sweep", "error", err)
+			}
+			if r.Split > 0 || err != nil {
+				log.Info("missed-run sweep", "report", fmt.Sprintf("%+v", r))
+			}
+		},
+	}
+
 	idStore := postgres.NewIdentityStore(pool)
 	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore}
 	auditor := access.StoreAuditor{Store: idStore}
@@ -208,9 +222,10 @@ func run(log *slog.Logger) error {
 		IdleTimeout:       2 * time.Minute,
 	}
 
-	errc := make(chan error, 3)
+	errc := make(chan error, 4)
 	go func() { errc <- fmt.Errorf("transfer worker: %w", outbox.Run(ctx, 2*time.Second)) }()
 	go func() { errc <- fmt.Errorf("reconciliation: %w", sweeper.Run(ctx, 5*time.Minute)) }()
+	go func() { errc <- fmt.Errorf("missed-run sweep: %w", catchUp.Run(ctx, time.Minute)) }()
 	go func() {
 		log.Info("listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
