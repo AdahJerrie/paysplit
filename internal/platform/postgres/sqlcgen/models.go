@@ -221,3 +221,13 @@ type SplitRule struct {
 	UpdatedAt     pgtype.Timestamptz
 	DeletedAt     pgtype.Timestamptz
 }
+
+type SalaryAccount struct {
+	UserID        string
+	Provider      string
+	AccountNumber string
+	BankCode      string
+	BankName      string
+	AccountName   string
+	CreatedAt     pgtype.Timestamptz
+}

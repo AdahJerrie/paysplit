@@ -10,14 +10,16 @@ import (
 	"paysplit/internal/email"
 	"paysplit/internal/kyc"
 	"paysplit/internal/platform/postgres/sqlcgen"
+	"paysplit/internal/salaryacct"
 )
 
 // UserDirectory is email.Users on PostgreSQL.
 type UserDirectory struct{ q *sqlcgen.Queries }
 
 var (
-	_ email.Users    = (*UserDirectory)(nil)
-	_ kyc.NameSource = (*UserDirectory)(nil)
+	_ email.Users          = (*UserDirectory)(nil)
+	_ kyc.NameSource       = (*UserDirectory)(nil)
+	_ salaryacct.Customers = (*UserDirectory)(nil)
 )
 
 func NewUserDirectory(pool *pgxpool.Pool) *UserDirectory { return &UserDirectory{q: sqlcgen.New(pool)} }
@@ -43,4 +45,13 @@ func (d *UserDirectory) Names(ctx context.Context, userID string) (string, strin
 		return "", "", err
 	}
 	return u.FirstName, u.LastName, nil
+}
+
+// Customer returns the contact data a salary account is reserved for.
+func (d *UserDirectory) Customer(ctx context.Context, userID string) (salaryacct.Customer, error) {
+	u, err := d.q.GetUserByID(ctx, userID)
+	if err != nil {
+		return salaryacct.Customer{}, err
+	}
+	return salaryacct.Customer{FirstName: u.FirstName, LastName: u.LastName, Email: u.Email}, nil
 }

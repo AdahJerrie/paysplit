@@ -1,0 +1,130 @@
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"paysplit/internal/access"
+	"paysplit/internal/audit"
+	"paysplit/internal/identity"
+	"paysplit/internal/kyc"
+	"paysplit/internal/platform/postgres"
+	"paysplit/internal/salaryacct"
+	"paysplit/internal/secret"
+)
+
+var wema = salaryacct.Account{Number: "7000000001", BankCode: "035", BankName: "Wema Bank", AccountName: "Ada Obi"}
+
+func TestSalaryStoreKeepsTheFirstAccountPerUser(t *testing.T) {
+	f := newKYCFixture(t)
+	uid := f.newUser(t)
+	st := postgres.NewSalaryStore(f.pool)
+
+	if _, err := st.Get(f.ctx, uid); !errors.Is(err, salaryacct.ErrNotFound) {
+		t.Fatalf("nothing stored yet: %v", err)
+	}
+	got, err := st.Save(f.ctx, uid, wema)
+	if err != nil || got != wema {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// A second save (a request that lost a race) gets the stored account back.
+	other := salaryacct.Account{Number: "6254727989", BankCode: "50515", BankName: "Moniepoint", AccountName: "Ada Obi"}
+	got, err = st.Save(f.ctx, uid, other)
+	if err != nil || got != wema {
+		t.Fatalf("second save returned %+v %v", got, err)
+	}
+	if got, err := st.Get(f.ctx, uid); err != nil || got != wema {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestSalaryAccountsTableRefusesWhatItShould(t *testing.T) {
+	f := newKYCFixture(t)
+	u1, u2 := f.newUser(t), f.newUser(t)
+	st := postgres.NewSalaryStore(f.pool)
+
+	if _, err := st.Save(f.ctx, "00000000-0000-0000-0000-000000000000", wema); err == nil {
+		t.Fatal("an account for a user that does not exist was accepted")
+	}
+	for _, bad := range []string{"123", "12345678901", "70000000AB", ""} {
+		a := wema
+		a.Number = bad
+		if _, err := st.Save(f.ctx, u1, a); err == nil {
+			t.Fatalf("number %q was accepted", bad)
+		}
+	}
+	noBank := wema
+	noBank.BankCode = ""
+	if _, err := st.Save(f.ctx, u1, noBank); err == nil {
+		t.Fatal("an empty bank code was accepted")
+	}
+	if _, err := st.Save(f.ctx, u1, wema); err != nil {
+		t.Fatal(err)
+	}
+	// The same bank account cannot belong to two users.
+	if _, err := st.Save(f.ctx, u2, wema); err == nil {
+		t.Fatal("one bank account was given to two users")
+	}
+	for _, stmt := range []string{`DELETE FROM salary_accounts`, `TRUNCATE salary_accounts`} {
+		if _, err := f.pool.Exec(f.ctx, stmt); err == nil {
+			t.Fatalf("%s was allowed", stmt)
+		}
+	}
+	if got, err := st.Get(f.ctx, u1); err != nil || got != wema {
+		t.Fatalf("account lost: %+v %v", got, err)
+	}
+}
+
+type fixedProvider struct {
+	acct  salaryacct.Account
+	calls int
+}
+
+func (p *fixedProvider) Reserve(context.Context, salaryacct.ReserveRequest) (salaryacct.Account, error) {
+	p.calls++
+	return p.acct, nil
+}
+
+type openGate struct{}
+
+func (openGate) RequireDisbursement(context.Context, identity.Principal, access.Action) error {
+	return nil
+}
+
+func TestCreateSalaryAccountEndToEndOnPostgres(t *testing.T) {
+	f := newKYCFixture(t)
+	uid := f.newUser(t)
+	key := make([]byte, 32)
+	key[0] = 11
+	c, err := secret.New(key)
+	must(t, err)
+	vault := postgres.NewIdentifierVault(f.pool)
+	prov := &fixedProvider{acct: wema}
+	svc := &salaryacct.Service{
+		Gate: openGate{}, Provider: prov, Store: postgres.NewSalaryStore(f.pool), Vault: vault, Cipher: c,
+		Customers: postgres.NewUserDirectory(f.pool), Audit: audit.Recorder{Sink: nopSink{}},
+	}
+	p := identity.Principal{UserID: uid, EmailVerified: true}
+
+	// No verified number on file yet.
+	if _, _, err := svc.Create(f.ctx, p); !errors.Is(err, kyc.ErrNoIdentifier) {
+		t.Fatalf("without a stored identifier: %v", err)
+	}
+	enc, err := c.Encrypt("22212345678", kyc.IdentifierContext(uid))
+	must(t, err)
+	must(t, vault.Save(f.ctx, uid, kyc.BVN, enc))
+
+	got, created, err := svc.Create(f.ctx, p)
+	if err != nil || !created || got != wema {
+		t.Fatalf("%+v %v %v", got, created, err)
+	}
+	got, created, err = svc.Create(f.ctx, p)
+	if err != nil || created || got != wema || prov.calls != 1 {
+		t.Fatalf("repeat: %+v created=%v err=%v provider calls=%d", got, created, err, prov.calls)
+	}
+}
+
+type nopSink struct{}
+
+func (nopSink) Audit(context.Context, identity.AuditEvent) error { return nil }
