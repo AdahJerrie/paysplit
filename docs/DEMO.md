@@ -67,6 +67,14 @@ curl -s -b jar $BASE/history | jq '.history[0] | {amount_kobo, status, allocated
 
 *Say:* this is what Monnify sends when the employer pays the salary account. The signature is verified before anything is stored. In **one database transaction** the credit is booked, split, posted to the wallets, and a transfer job is queued for Mum.
 
+## 4b. Notifications
+
+```bash
+curl -s -b jar "$BASE/notifications?unread=true" | jq '.unread, .notifications[0]'
+```
+
+Run Now is for a credit that arrived before the user was approved or had rules: `curl -s -b jar $BASE/run-now/preview | jq`, then `curl -s -b jar -X POST $BASE/run-now -H 'Content-Type: application/json' -d '{"credit_id":"<id from preview>"}' | jq`.
+
 ## 5. Replay is harmless
 
 ```bash

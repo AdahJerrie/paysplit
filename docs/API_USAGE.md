@@ -91,6 +91,14 @@ Wallet categories: `savings, emergency, rent, bills, education, travel, investme
 
 `GET /history?limit=20&offset=0` returns the user's salary credits, newest first. Each has `amount_kobo`, `status` (the split's status, or `awaiting_split`), `allocated_kobo`, `remainder_kobo` (what stays in the salary account) and `lines`: one per rule, with `requested_kobo`, `available_kobo` and a status of `pending`, `successful`, `failed`, `skipped_insufficient_funds` or `reversed`. Failed, reversed and skipped lines are shown but are not counted as allocated. `limit` is 1 to 100; `has_more` says whether another page exists.
 
-## 6. Money in (provider webhook)
+## 6. Run Now
+
+A salary credit is split automatically when it arrives, but not if the user was not yet approved or had no active rules. Those credits show in `/history` as `awaiting_split`. `GET /run-now/preview` shows what the oldest one would become (nothing is recorded). `POST /run-now` with `{"credit_id": "..."}` splits that credit now, recorded as `manual`. It needs approved KYC; a credit that is not yours, or was already split, is a 404; no active rules is a 409.
+
+## 7. Notifications
+
+`GET /notifications?unread=true&limit=20&offset=0` lists in-app notifications (salary received, split executed, insufficient funds, transfer problems) with an `unread` count. `POST /notifications/{id}/read` marks one read (204; 404 if it is not yours).
+
+## 8. Money in (provider webhook)
 
 Monnify calls `POST /webhooks/monnify` with an `HMAC-SHA512` signature (header `monnify-signature`) of the raw body. Nothing is stored unless the signature is valid, and a replay changes nothing. When Monnify's simulator is not available, `scripts/simulate-payin.sh` sends a correctly signed pay-in; see [`DEMO.md`](DEMO.md).

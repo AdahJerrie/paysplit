@@ -342,3 +342,14 @@
 - **Refused:** a running balance column (the ledger is the only source of balances); counting failed lines as allocated; returning all rows with no paging.
 - **Requirement:** PRD history and transparency requirements; MASTER_PLAN Phase 8.
 - **Not built yet:** filters (type, status, destination, date), search, receipts, CSV/PDF statements, and a reversal destination view.
+
+## ADR-023: Run Now splits a waiting credit through the normal split, recorded as manual; notifications are read-only here
+
+- **Decision:**
+  1. **`internal/runnow`**: `Preview` plans the oldest credit that has no execution (pure `allocation.Execute`, nothing recorded). `Confirm` takes the credit id the user saw, checks it is theirs and still unsplit, and calls the same `split.Service.Execute` with the `manual` trigger. The unique execution per credit is the shared lock with the webhook path: a race ends in `ErrAlreadyExecuted`, reported as "nothing to split".
+  2. Both calls need `RequireDisbursement(RunNow)` (signed in, email verified, KYC approved). With no active rules Confirm refuses (409) so the credit's one execution is not used up. Confirm is audited as `run_now_confirmed`.
+  3. **`internal/notifications`**: list (newest first, `unread` filter, paging, unread count) and mark one read, always scoped by the session user. The rows are written by the split and settlement code, unchanged.
+- **Why:** FR-14 to FR-20 (Run Now, preview then confirm, manual source) with no second splitting path that could disagree with the automatic one.
+- **Refused:** a Run Now that picks the credit itself at confirm time (the user might confirm a different amount than they previewed); running the split outside the unique-execution rule; marking notifications read by anyone but the owner.
+- **Assumptions to confirm:** Run Now only covers whole unsplit credits, not "unallocated funds" left after skipped rules (one execution per credit, PRD FR-18).
+- **Not built yet:** notification preferences, email for manual runs, a count-only unread endpoint.
