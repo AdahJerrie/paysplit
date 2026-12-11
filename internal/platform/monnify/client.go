@@ -28,6 +28,8 @@ type Config struct {
 	// SourceAccountNumber is the Monnify wallet account number the money is
 	// paid from (disbursements page of the dashboard).
 	SourceAccountNumber string
+	// ContractCode is needed only to reserve salary accounts (Reserve).
+	ContractCode string
 	// Async asks Monnify to answer "pending" at once and report the final
 	// result by webhook, instead of holding the request open.
 	Async bool
@@ -39,10 +41,10 @@ type Config struct {
 
 // Client implements payment.Provider for Monnify disbursements.
 type Client struct {
-	base, apiKey, secret, source string
-	async                        bool
-	hc                           *http.Client
-	now                          func() time.Time
+	base, apiKey, secret, source, contract string
+	async                                  bool
+	hc                                     *http.Client
+	now                                    func() time.Time
 
 	mu      sync.Mutex
 	token   string
@@ -61,7 +63,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	c := &Client{
 		base: strings.TrimRight(cfg.BaseURL, "/"), apiKey: cfg.APIKey, secret: cfg.SecretKey,
-		source: cfg.SourceAccountNumber, async: cfg.Async, hc: cfg.HTTPClient, now: cfg.Now,
+		source: cfg.SourceAccountNumber, contract: cfg.ContractCode, async: cfg.Async, hc: cfg.HTTPClient, now: cfg.Now,
 	}
 	if c.hc == nil {
 		c.hc = &http.Client{
