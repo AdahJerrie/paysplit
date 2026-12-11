@@ -364,3 +364,15 @@
 - **Refused:** a scheduler that splits on the expected date (the PRD forbids it); storing balances on the profile or dashboard; local-time zone database lookups (a fixed zone is exact for Nigeria and avoids a tzdata dependency).
 - **Assumptions to confirm:** other countries are accepted with any E.164 number (no per-country format table); the "this month" window for `salary_awaited` uses the last five credits only.
 - **Not built yet:** profile edit confirmation for sensitive changes, account closure, per-country phone rules beyond Nigeria.
+
+## ADR-025: Transactions are one derived list; receipts and statements read the same query
+
+- **Decision:**
+  1. **One query, three views.** `ListTransactions` unions the user's salary credits with their execution lines, so the list, a transaction's detail, its receipt and the statement all come from the same rows and cannot disagree. A skipped line is not a transaction (no money moved or was asked for); it stays visible in `/history`.
+  2. **Ids and references.** A transaction id is `cr_<credit id>` or `ln_<line id>`. The reference is the provider's reference for a credit and the deterministic transfer reference (`ps_...`) for a line, so a user and support see the same value the provider sees. No new table: nothing here can drift from the ledger-backed split records.
+  3. **Filters** are validated (type, status, date order); dates are Lagos calendar dates, both ends included, turned into a half-open time range. Search is literal: `%` and `_` are escaped before ILIKE.
+  4. **Receipts** exist only for successful transactions (409 otherwise). **Statements** are CSV only, for at most 366 days and 5,000 rows, rows oldest first, with totals (received, allocated, pending) that equal the sums of the rows. Amounts are written in naira from integer kobo with integer arithmetic. Cells that start with `= + - @` are prefixed with `'` so a wallet named like a formula cannot run in a spreadsheet.
+- **Why:** FR-22 and FR-23 (history with filters and search, details, receipts, statements that reconcile).
+- **Refused:** a separate transactions table (a second copy to keep in step); floats for the naira column; unescaped search text; a statement without a size cap.
+- **Assumptions to confirm:** a transaction's time is when the line completed (or was created while pending); wallet-to-salary movements and fees are not listed because they are not built; the receipt is JSON, not a PDF.
+- **Not built yet:** PDF statements and receipts, fee lines, reversal rows as their own transactions (a reversed line shows as `reversed`).
