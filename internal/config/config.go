@@ -31,6 +31,13 @@ type Config struct {
 	EmailFrom    string
 	AppBaseURL   string // the web app's address, no trailing slash
 
+	// KYC: BytidAPIKey is optional (without it the verification endpoints are
+	// off). KYCSandboxApprove turns on the sandbox-only liveness shortcut and
+	// is refused unless Monnify points at a sandbox.
+	BytidBaseURL      string
+	BytidAPIKey       string
+	KYCSandboxApprove bool
+
 	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
 	CookieSecure bool
 }
@@ -78,6 +85,24 @@ func Load(getenv func(string) string) (Config, error) {
 		if u, err := url.Parse(c.AppBaseURL); c.AppBaseURL != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "") {
 			problems = append(problems, "APP_BASE_URL must be an http(s) URL")
 		}
+	}
+	c.BytidAPIKey = clean(getenv("BYTID_API_KEY"))
+	c.BytidBaseURL = strings.TrimRight(clean(getenv("BYTID_BASE_URL")), "/")
+	if c.BytidBaseURL == "" {
+		c.BytidBaseURL = "https://api.bytid.com/v1"
+	}
+	if u, err := url.Parse(c.BytidBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		problems = append(problems, "BYTID_BASE_URL must be an http(s) URL")
+	}
+	switch strings.ToLower(clean(getenv("KYC_SANDBOX_APPROVE"))) {
+	case "", "false", "0":
+	case "true", "1":
+		c.KYCSandboxApprove = true
+		if u, err := url.Parse(c.MonnifyBaseURL); err != nil || !strings.Contains(strings.ToLower(u.Hostname()), "sandbox") {
+			problems = append(problems, "KYC_SANDBOX_APPROVE may only be true when MONNIFY_BASE_URL is a sandbox address")
+		}
+	default:
+		problems = append(problems, "KYC_SANDBOX_APPROVE must be true or false")
 	}
 	c.CookieSecure = true
 	switch strings.ToLower(clean(getenv("COOKIE_SECURE"))) {

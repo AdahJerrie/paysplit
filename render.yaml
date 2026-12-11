@@ -32,6 +32,16 @@ services:
         sync: false
       - key: MONNIFY_SOURCE_ACCOUNT
         sync: false
+      # KYC (Bytid). Without the key the verification endpoints are off.
+      - key: BYTID_API_KEY
+        sync: false
+      - key: BYTID_BASE_URL
+        value: https://api.bytid.com/v1
+      # Sandbox demo only: lets a user skip the liveness check. The app refuses
+      # to start with this on unless MONNIFY_BASE_URL is a sandbox address.
+      # Delete this variable before using real providers.
+      - key: KYC_SANDBOX_APPROVE
+        value: "true"
       # Email: set all three or none.
       - key: RESEND_API_KEY
         sync: false

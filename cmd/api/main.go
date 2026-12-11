@@ -26,6 +26,7 @@ import (
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
 	"paysplit/internal/platform/auth"
+	"paysplit/internal/platform/bytid"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
@@ -89,6 +90,7 @@ func run(log *slog.Logger) error {
 	webhookSvc := webhook.NewService(parser, postgres.NewWebhookStore(pool), postgres.NewActiveRulesSource(pool), splitSvc, clock).
 		WithEligibility(tracker)
 
+	users := postgres.NewUserDirectory(pool)
 	transfers := &worker.TransferHandler{
 		Payments:      payments,
 		Beneficiaries: postgres.NewBeneficiaryResolver(pool, cipher),
@@ -104,7 +106,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		mails := &email.Handler{Users: postgres.NewUserDirectory(pool), Sender: mailer, BaseURL: cfg.AppBaseURL}
+		mails := &email.Handler{Users: users, Sender: mailer, BaseURL: cfg.AppBaseURL}
 		outbox.Handlers[split.TopicEmail] = mails.Handle
 	} else {
 		log.Warn("email is not configured: verification and reset emails will wait in the outbox")
@@ -131,11 +133,31 @@ func run(log *slog.Logger) error {
 		},
 	}
 
+	var verification httpapi.KYC // stays a nil interface when Bytid is not configured
+	if cfg.BytidAPIKey != "" {
+		vendor, err := bytid.NewClient(bytid.Config{BaseURL: cfg.BytidBaseURL, APIKey: cfg.BytidAPIKey})
+		if err != nil {
+			return err
+		}
+		verification = &kyc.Flow{
+			Service: kyc.NewService(vendor), Tracker: tracker, Names: users, Vault: postgres.NewIdentifierVault(pool),
+			Cipher: cipher, Limiter: idStore, Audit: audit.Recorder{Sink: auditor},
+			AuditFailed: func(a audit.Action, err error) {
+				log.Error("audit write failed", "action", string(a), "error", err.Error())
+			},
+		}
+	} else {
+		log.Warn("BYTID_API_KEY is not set: identity verification endpoints are off")
+	}
+	if cfg.KYCSandboxApprove {
+		log.Warn("KYC_SANDBOX_APPROVE is on: users can skip the liveness check (sandbox only)")
+	}
+
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
-			CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

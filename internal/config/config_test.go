@@ -126,3 +126,36 @@ func TestEmailSettingsComeAsAGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestKYCSettings(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.BytidAPIKey != "" || c.BytidBaseURL != "https://api.bytid.com/v1" || c.KYCSandboxApprove {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{"BYTID_API_KEY": " uvk_x\r", "BYTID_BASE_URL": "https://bytid.example/v1/"}))
+	if err != nil || c.BytidAPIKey != "uvk_x" || c.BytidBaseURL != "https://bytid.example/v1" {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	if _, err := config.Load(env(map[string]string{"BYTID_BASE_URL": "bytid.example"})); err == nil || !strings.Contains(err.Error(), "BYTID_BASE_URL") {
+		t.Fatalf("bad url: %v", err)
+	}
+}
+
+func TestSandboxApproveIsRefusedAgainstAnythingButASandbox(t *testing.T) {
+	ok := map[string]string{"KYC_SANDBOX_APPROVE": "true", "MONNIFY_BASE_URL": "https://sandbox.monnify.com"}
+	if c, err := config.Load(env(ok)); err != nil || !c.KYCSandboxApprove {
+		t.Fatalf("sandbox: %+v %v", c, err)
+	}
+	for _, base := range []string{"https://api.monnify.com", "https://monnify.example", "https://example.com/sandbox"} {
+		_, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "true", "MONNIFY_BASE_URL": base}))
+		if err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
+			t.Errorf("%s accepted: %v", base, err)
+		}
+	}
+	if _, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "yes"})); err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
+		t.Fatalf("junk value: %v", err)
+	}
+	if c, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "false", "MONNIFY_BASE_URL": "https://api.monnify.com"})); err != nil || c.KYCSandboxApprove {
+		t.Fatalf("off against production: %+v %v", c, err)
+	}
+}
