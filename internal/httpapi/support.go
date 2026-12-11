@@ -12,6 +12,7 @@ import (
 	"paysplit/internal/catalog"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/salaryacct"
 )
 
 // SessionCookie is the cookie that carries the session token.
@@ -113,6 +114,17 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
 	case errors.Is(err, kyc.ErrAlreadyVerified):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your identity is already verified"})
+	case errors.Is(err, salaryacct.ErrNotFound):
+		writeJSON(w, 404, errorBody{Error: "not_found", Message: "you have no salary account yet"})
+	case errors.Is(err, salaryacct.ErrRejected):
+		h.Log.Warn("salary account rejected", "error", err.Error()) // code and status only, no personal data
+		writeJSON(w, 422, errorBody{Error: "salary_account_rejected", Message: "we could not create your salary account, contact support"})
+	case errors.Is(err, salaryacct.ErrUnavailable):
+		h.Log.Warn("salary account provider unavailable", "error", err.Error())
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, 503, errorBody{Error: "salary_account_unavailable", Message: "the salary account service is not available right now, try again shortly"})
+	case errors.Is(err, kyc.ErrNoIdentifier):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "no verified identity is on file, verify your identity again"})
 	case errors.As(err, &kycE):
 		writeJSON(w, 403, errorBody{Error: "kyc_required", Status: string(kycE.Status), NextStep: access.NextStep(kycE.Status)})
 	case errors.Is(err, access.ErrNotFound):

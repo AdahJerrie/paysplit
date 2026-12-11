@@ -43,6 +43,8 @@ type Deps struct {
 	// liveness shortcut; the config allows it only against sandbox providers.
 	KYC        KYC
 	KYCSandbox bool
+	// Salary enables the salary account endpoints.
+	Salary SalaryAccounts
 	// CookieSecure marks the session cookie Secure (always true in production;
 	// false only for local http).
 	CookieSecure bool
@@ -67,6 +69,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.KYC != nil && d.Identity != nil {
 		h.kycRoutes(mux)
+	}
+	if d.Salary != nil && d.Identity != nil {
+		h.salaryRoutes(mux)
 	}
 	return mux
 }
