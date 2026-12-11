@@ -31,6 +31,7 @@ import (
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
 	"paysplit/internal/reconcile"
+	"paysplit/internal/salaryacct"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
 	"paysplit/internal/webhook"
@@ -74,7 +75,7 @@ func run(log *slog.Logger) error {
 	// Async on: Monnify answers "pending" at once and the webhook settles the line.
 	payments, err := monnify.NewClient(monnify.Config{
 		BaseURL: cfg.MonnifyBaseURL, APIKey: cfg.MonnifyAPIKey, SecretKey: cfg.MonnifySecretKey,
-		SourceAccountNumber: cfg.MonnifySourceAccount, Async: true,
+		SourceAccountNumber: cfg.MonnifySourceAccount, ContractCode: cfg.MonnifyContractCode, Async: true,
 	})
 	if err != nil {
 		return err
@@ -153,11 +154,24 @@ func run(log *slog.Logger) error {
 		log.Warn("KYC_SANDBOX_APPROVE is on: users can skip the liveness check (sandbox only)")
 	}
 
+	var salary httpapi.SalaryAccounts // stays a nil interface without a contract code or the KYC vault
+	if cfg.MonnifyContractCode != "" {
+		salary = &salaryacct.Service{
+			Gate: access.Guard{KYC: tracker, Audit: auditor}, Provider: payments, Store: postgres.NewSalaryStore(pool),
+			Vault: postgres.NewIdentifierVault(pool), Cipher: cipher, Customers: users, Audit: audit.Recorder{Sink: auditor},
+			AuditFailed: func(a audit.Action, err error) {
+				log.Error("audit write failed", "action", string(a), "error", err.Error())
+			},
+		}
+	} else {
+		log.Warn("MONNIFY_CONTRACT_CODE is not set: salary account endpoints are off")
+	}
+
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
