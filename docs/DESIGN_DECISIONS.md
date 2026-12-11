@@ -389,3 +389,16 @@
 - **Refused:** a sweep that splits credits older than 14 days (a user who adds rules months later would see old salary move without asking; Run Now covers it, with a preview); a sweep that skips the lock; splitting for users who are not approved.
 - **Assumptions to confirm:** the 14-day window and the 2-minute minimum age; a credit that is waiting because the user has no rules is split automatically when they later create rules, with no extra confirmation.
 - **Not built:** a notification saying "your waiting salary was split" beyond the normal split notification; per-user opt-out.
+
+## ADR-027: The data export is read through the existing services and fails whole
+
+- **Decision:**
+  1. **Read-only composition.** `GET /me/export` calls the same services the API already uses (account, profile, verification status, salary account, wallets, beneficiaries, rules, transactions, notifications). It has no queries of its own, so it cannot show more than the user could already see, and it can only be asked about the signed-in user (the id comes from the session, never from the request).
+  2. **Excluded on purpose.** Password hash, sessions and tokens, identity numbers and documents, full beneficiary account numbers (only the last four digits are kept), provider payloads and the internal ledger. The file lists these in `not_included`.
+  3. **All or nothing.** If any source cannot be read the request fails (500, nothing leaked). A file that looks complete but is missing a section would mislead the user.
+  4. **Bounded.** 5,000 transactions and 1,000 notifications, read in pages of 100, with explicit `*_truncated` flags. Nothing is dropped silently.
+  5. **Audited.** `data_exported` is recorded with counts only (no contact data, which the audit log refuses by design). A failed audit write is logged and does not block the user's own data.
+- **Why:** FR for data portability and privacy (user can obtain their own data) and the project rule that sensitive identifiers never leave the vault.
+- **Refused:** a raw table dump (would include secrets and other users' references); exporting full account numbers; partial exports without a flag.
+- **Assumptions to confirm:** the caps; JSON only (no CSV or PDF); no per-user rate limit yet (the global rate limit applies).
+- **Not built:** account deletion, a scheduled or emailed export.

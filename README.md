@@ -96,7 +96,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 
 ## 8. API Documentation
 
-- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 41 endpoints.
+- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 42 endpoints.
 - [`postman/collection.json`](postman/collection.json): the same endpoints as a Postman collection.
 - [`docs/API_USAGE.md`](docs/API_USAGE.md): `curl` walkthrough, conventions and the error table.
 
@@ -104,6 +104,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 |---|---|
 | `GET /health`, `POST /webhooks/monnify` | liveness; signed provider events |
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password`; `GET /me` | account lifecycle |
+| `GET /me/export` | download my data as one JSON file (account, profile, wallets, masked beneficiaries, rules, transactions, notifications) |
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
 | `POST /salary-account`, `GET /salary-account` | the user's reserved bank account |
 | `GET /transactions`, `GET /transactions/{id}`, `GET /transactions/{id}/receipt`, `GET /statements` | flat transaction list with filters and search, receipt, CSV statement |
