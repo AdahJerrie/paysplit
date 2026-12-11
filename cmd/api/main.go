@@ -23,6 +23,7 @@ import (
 	"paysplit/internal/config"
 	"paysplit/internal/dashboard"
 	"paysplit/internal/email"
+	"paysplit/internal/export"
 	"paysplit/internal/history"
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
@@ -206,14 +207,25 @@ func run(log *slog.Logger) error {
 		Unread: postgres.NewNotificationStore(pool), NextStep: access.NextStep, Clock: clock,
 	}
 
+	txSvc := &transactions.Service{Store: postgres.NewTransactionStore(pool)}
+	noteSvc := &notifications.Service{Store: postgres.NewNotificationStore(pool)}
+	exportSvc := &export.Service{
+		Users: users, Profiles: profileSvc, Verification: tracker, Salary: dashSalary, Catalog: catSvc,
+		Transactions: txSvc, Notifications: noteSvc, Clock: clock, Audit: audit.Recorder{Sink: auditor},
+		AuditFailed: func(a audit.Action, err error) {
+			log.Error("audit write failed", "action", string(a), "error", err.Error())
+		},
+	}
+
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
 			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: historySvc,
 			Dashboard: dashSvc, Profiles: profileSvc,
-			Transactions:  &transactions.Service{Store: postgres.NewTransactionStore(pool)},
-			Notifications: &notifications.Service{Store: postgres.NewNotificationStore(pool)},
+			Transactions:  txSvc,
+			Notifications: noteSvc,
+			Export:        exportSvc,
 			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
