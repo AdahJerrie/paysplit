@@ -72,13 +72,17 @@ func (h *handlers) listHistory(w http.ResponseWriter, r *http.Request, p identit
 	}
 	out := make([]historyCreditJSON, 0, len(pg.Credits))
 	for _, c := range pg.Credits {
-		lines := make([]historyLineJSON, 0, len(c.Lines))
-		for _, l := range c.Lines {
-			lines = append(lines, historyLineJSON{Rule: l.Rule, DestinationType: l.DestinationType, Destination: l.Destination,
-				Priority: l.Priority, RequestedKobo: l.RequestedKobo, AvailableKobo: l.AvailableKobo, Status: l.Status, CompletedAt: l.CompletedAt})
-		}
-		out = append(out, historyCreditJSON{CreditID: c.ID, AmountKobo: c.AmountKobo, SettledAt: c.SettledAt, Status: c.Status,
-			Source: c.Source, AllocatedKobo: c.AllocatedKobo, RemainderKobo: c.RemainderKobo, Lines: lines})
+		out = append(out, toHistoryCreditJSON(c))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": out, "limit": pg.Limit, "offset": pg.Offset, "has_more": pg.HasMore})
+}
+
+func toHistoryCreditJSON(c history.Credit) historyCreditJSON {
+	lines := make([]historyLineJSON, 0, len(c.Lines))
+	for _, l := range c.Lines {
+		lines = append(lines, historyLineJSON{Rule: l.Rule, DestinationType: l.DestinationType, Destination: l.Destination,
+			Priority: l.Priority, RequestedKobo: l.RequestedKobo, AvailableKobo: l.AvailableKobo, Status: l.Status, CompletedAt: l.CompletedAt})
+	}
+	return historyCreditJSON{CreditID: c.ID, AmountKobo: c.AmountKobo, SettledAt: c.SettledAt, Status: c.Status,
+		Source: c.Source, AllocatedKobo: c.AllocatedKobo, RemainderKobo: c.RemainderKobo, Lines: lines}
 }

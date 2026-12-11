@@ -43,6 +43,9 @@ type Deps struct {
 	// liveness shortcut; the config allows it only against sandbox providers.
 	KYC        KYC
 	KYCSandbox bool
+	// Dashboard and Profiles enable GET /dashboard and GET/PUT /profile.
+	Dashboard Dashboard
+	Profiles  Profiles
 	// Notifications enables the in-app notification endpoints.
 	Notifications Notifications
 	// RunNow enables the Run Now endpoints.
@@ -78,6 +81,12 @@ func New(d Deps) http.Handler {
 	}
 	if d.History != nil && d.Identity != nil {
 		h.historyRoutes(mux)
+	}
+	if d.Dashboard != nil && d.Identity != nil {
+		h.dashboardRoutes(mux)
+	}
+	if d.Profiles != nil && d.Identity != nil {
+		h.profileRoutes(mux)
 	}
 	if d.Notifications != nil && d.Identity != nil {
 		h.notificationRoutes(mux)
