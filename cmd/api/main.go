@@ -26,12 +26,14 @@ import (
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/notifications"
 	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/bytid"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
 	"paysplit/internal/reconcile"
+	"paysplit/internal/runnow"
 	"paysplit/internal/salaryacct"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
@@ -172,7 +174,9 @@ func run(log *slog.Logger) error {
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: &history.Service{Store: postgres.NewHistoryStore(pool)}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: &history.Service{Store: postgres.NewHistoryStore(pool)},
+			Notifications: &notifications.Service{Store: postgres.NewNotificationStore(pool)},
+			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
