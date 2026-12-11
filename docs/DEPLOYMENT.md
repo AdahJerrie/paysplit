@@ -68,6 +68,14 @@ curl -s -b jar -X POST $BASE/kyc/identity -H "$H" -d '{"bvn":"22212345678"}'
 curl -s -b jar -X POST $BASE/kyc/sandbox-approve
 curl -s -b jar $BASE/kyc/status                  # "approved"
 
+# The reserved bank account to give an employer (needs MONNIFY_CONTRACT_CODE).
+curl -s -b jar -X POST $BASE/salary-account      # 201, then 200 with the same account
+curl -s -b jar $BASE/salary-account
+
+# Pretend the employer paid it. USER_ID is "user_id" from GET /me.
+curl -s -b jar $BASE/me
+MONNIFY_SECRET_KEY=... BASE=$BASE scripts/simulate-payin.sh USER_ID 50000
+
 curl -s -b jar -X POST $BASE/wallets -H "$H" -d '{"name":"Rent","category":"rent","target_kobo":0}'
 curl -s -b jar -X POST $BASE/beneficiaries -H "$H" -d '{
   "name":"Mum","category":"family","bank_code":"058","bank_name":"GTBank",

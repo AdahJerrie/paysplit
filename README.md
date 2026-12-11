@@ -57,7 +57,7 @@ go run ./cmd/api              # needs the variables below in the environment
 | `DATABASE_URL` | yes | database the API uses |
 | `FIELD_ENCRYPTION_KEY` | yes | 32 random bytes, base64 |
 | `MONNIFY_BASE_URL`, `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_SOURCE_ACCOUNT` | yes | Monnify sandbox |
-| `MONNIFY_CONTRACT_CODE` | no | needed once reserved accounts are created by the app |
+| `MONNIFY_CONTRACT_CODE` | no | needed to create salary accounts; without it the `/salary-account` endpoints are off |
 | `BYTID_API_KEY` | no | identity verification; without it the `/kyc` endpoints are off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
 | `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused unless Monnify is a sandbox |
@@ -91,6 +91,7 @@ Session cookie `paysplit_session` (HttpOnly, SameSite=Lax, Secure). Bodies are J
 | `POST /webhooks/monnify` | signed provider events |
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password` | account lifecycle |
 | `GET /me` | who am I |
+| `POST /salary-account`, `GET /salary-account` | the user's reserved bank account for salary (needs approved KYC); `POST` returns the same account if one exists |
 | `GET /kyc/status`, `POST /kyc/identity` | BVN check against the user's registered name; the number is stored encrypted, never returned |
 | `POST /kyc/sandbox-approve` | sandbox demos only (needs `KYC_SANDBOX_APPROVE=true`) |
 | `GET`/`POST /wallets`, `PATCH`/`DELETE /wallets/{id}` | wallets with balances from the ledger |
@@ -114,7 +115,8 @@ Honest status, so nothing surprises you:
 
 - **Sandbox only.** Monnify transfers return `PENDING_AUTHORIZATION` because the sandbox OTP is on, so a payout needs approval in the Monnify dashboard before the success webhook arrives. The reconciler raises an issue if a transfer stays pending for 24 hours.
 - **KYC:** the BVN check is real (Bytid sandbox, name-matched). Bytid's liveness check is not proven in the sandbox, so a clearly labelled sandbox-only endpoint (`POST /kyc/sandbox-approve`, audited, refused outside a sandbox by the config) stands in for it. Production would use the real liveness check.
-- **Not built yet:** the Bytid liveness session and webhook mapping, creating the reserved salary account from the app, "Run Now", history and statements, name enquiry when saving a beneficiary, admin endpoints, IP rate limits, CORS, and an OpenAPI file. The services underneath (ledger, split, webhooks, worker, reconciliation, KYC gate) are built and tested; the endpoints that expose them are what remain.
+- **Demo without Monnify's simulator:** `scripts/simulate-payin.sh USER_ID 50000` sends a correctly signed pay-in webhook to the API, so the real inbox, credit and split path runs.
+- **Not built yet:** the Bytid liveness session and webhook mapping, "Run Now", history and statements, name enquiry when saving a beneficiary, admin endpoints, IP rate limits, CORS, and an OpenAPI file. The services underneath (ledger, split, webhooks, worker, reconciliation, KYC gate) are built and tested; the endpoints that expose them are what remain.
 - **Free hosting sleeps** after about 15 minutes idle; background work pauses until the next request or webhook retry.
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - The local test suite against Neon from some networks is slow (round trips); CI on a Postgres container is the authority.
