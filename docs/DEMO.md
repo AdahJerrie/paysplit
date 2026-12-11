@@ -61,6 +61,10 @@ BASE=$BASE scripts/simulate-payin.sh $USER_ID 500000        # ₦500,000
 curl -s -b jar $BASE/wallets | jq    # the rent wallet balance_kobo is now 10000000 (20% of ₦500,000)
 ```
 
+```bash
+curl -s -b jar $BASE/history | jq '.history[0] | {amount_kobo, status, allocated_kobo, remainder_kobo, lines: [.lines[] | {rule, destination, requested_kobo, status}]}'
+```
+
 *Say:* this is what Monnify sends when the employer pays the salary account. The signature is verified before anything is stored. In **one database transaction** the credit is booked, split, posted to the wallets, and a transfer job is queued for Mum.
 
 ## 5. Replay is harmless

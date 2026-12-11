@@ -87,6 +87,10 @@ curl -s -b jar $BASE/wallets                            # balances come from the
 
 Wallet categories: `savings, emergency, rent, bills, education, travel, investment, other`. Beneficiary categories: `family, personal, rent, utilities, education, bills, other`. Beneficiary account numbers come back masked (`******6789`). `PATCH` replaces a wallet's, beneficiary's or rule's editable fields; `DELETE` answers 204.
 
-## 5. Money in (provider webhook)
+## 5. History
+
+`GET /history?limit=20&offset=0` returns the user's salary credits, newest first. Each has `amount_kobo`, `status` (the split's status, or `awaiting_split`), `allocated_kobo`, `remainder_kobo` (what stays in the salary account) and `lines`: one per rule, with `requested_kobo`, `available_kobo` and a status of `pending`, `successful`, `failed`, `skipped_insufficient_funds` or `reversed`. Failed, reversed and skipped lines are shown but are not counted as allocated. `limit` is 1 to 100; `has_more` says whether another page exists.
+
+## 6. Money in (provider webhook)
 
 Monnify calls `POST /webhooks/monnify` with an `HMAC-SHA512` signature (header `monnify-signature`) of the raw body. Nothing is stored unless the signature is valid, and a replay changes nothing. When Monnify's simulator is not available, `scripts/simulate-payin.sh` sends a correctly signed pay-in; see [`DEMO.md`](DEMO.md).

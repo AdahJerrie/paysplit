@@ -22,7 +22,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
 
-Not built (listed honestly in section 13): "Run Now", history and statements, admin endpoints, name enquiry when saving a beneficiary.
+Not built (listed honestly in section 13): "Run Now", CSV/PDF statements, admin endpoints, name enquiry when saving a beneficiary.
 
 ## 3. Architecture & Approach
 
@@ -96,7 +96,7 @@ The API, the transfer worker, the email worker and the reconciliation sweep run 
 
 ## 8. API Documentation
 
-- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 29 endpoints.
+- [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 30 endpoints.
 - [`postman/collection.json`](postman/collection.json): the same endpoints as a Postman collection.
 - [`docs/API_USAGE.md`](docs/API_USAGE.md): `curl` walkthrough, conventions and the error table.
 
@@ -106,6 +106,7 @@ The API, the transfer worker, the email worker and the reconciliation sweep run 
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password`; `GET /me` | account lifecycle |
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
 | `POST /salary-account`, `GET /salary-account` | the user's reserved bank account |
+| `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
 | `GET`/`POST /wallets`, `PATCH`/`DELETE /wallets/{id}` | wallets |
 | `GET`/`POST /beneficiaries`, `PATCH`/`DELETE /beneficiaries/{id}` | beneficiaries (account numbers masked) |
 | `GET`/`POST /rules`, `PATCH`/`DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause` | split rules; activation needs approved KYC |
@@ -148,7 +149,7 @@ Honest status, so nothing surprises you:
 - **Liveness is a stand-in.** The BVN check is real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
 - **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
 - **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
-- **Not built:** "Run Now", history and statements, name enquiry on beneficiary save, admin endpoints, IP rate limits, CORS, the real Bytid liveness session and webhook.
+- **Not built:** "Run Now", CSV/PDF statements and filters on history, name enquiry on beneficiary save, admin endpoints, IP rate limits, CORS, the real Bytid liveness session and webhook.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - Security basics: argon2id passwords, hashed server-side sessions, signature-checked webhooks, ownership answers 404 (same as missing) and is audited, AES-256-GCM field encryption bound to the row, no secrets in the repo, no personal data in logs or audit metadata.

@@ -331,3 +331,14 @@
 - **Requirement:** PRD FR-01 to FR-08 (onboarding, KYC and salary account), FR-26 (no personal data in logs); MASTER_PLAN Phase 9c.
 - **Assumptions to confirm against the live sandbox:** a repeated reference returns an error or the same account (the docs do not say, the lookup covers both); the sandbox returns the account list in `responseBody.accounts` with `bankCode`, `bankName`, `accountNumber`, `accountName` (taken from the documentation sample); the contract code in use allows reserved accounts; Monnify accepts the user's registered name as `accountName`.
 - **Not built yet:** closing or replacing an account, restricting payment sources, per-account limits, and an admin view.
+
+## ADR-022: History is read straight from the credit and execution tables, newest first, with the remainder worked out per credit
+
+- **Decision:**
+  1. **`GET /history`** (session required) returns the user's salary credits newest first (`settled_at`, then id), each with its split execution and one entry per execution line. Paging is `limit` (1 to 100, default 20) and `offset`; the store is asked for `limit + 1` rows so `has_more` needs no count query. Bad values are a 400, not silently clamped.
+  2. **`internal/history`** has no SQL or HTTP. `allocated_kobo` counts only `pending` and `successful` lines; `remainder_kobo` is the credit minus that, so failed, reversed and skipped lines show as money still in the salary account. A credit with no execution yet has status `awaiting_split` and an empty `lines` array.
+  3. **Two queries** (`ListHistoryCredits`, `ListHistoryLines`). Lines are loaded for the page's executions in one query that filters by the credit's owner, so asking for another user's execution returns nothing. Rule, wallet and beneficiary names come from left joins; a destination that cannot be named stays visible with an empty name. Beneficiary names are shown, account numbers are not.
+- **Why:** it answers "where did my salary go" (PRD FR-21 to FR-25) from the same rows the split wrote, with no second copy that could drift.
+- **Refused:** a running balance column (the ledger is the only source of balances); counting failed lines as allocated; returning all rows with no paging.
+- **Requirement:** PRD history and transparency requirements; MASTER_PLAN Phase 8.
+- **Not built yet:** filters (type, status, destination, date), search, receipts, CSV/PDF statements, and a reversal destination view.
