@@ -45,6 +45,8 @@ type Deps struct {
 	KYCSandbox bool
 	// Salary enables the salary account endpoints.
 	Salary SalaryAccounts
+	// History enables GET /history.
+	History History
 	// CookieSecure marks the session cookie Secure (always true in production;
 	// false only for local http).
 	CookieSecure bool
@@ -69,6 +71,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.KYC != nil && d.Identity != nil {
 		h.kycRoutes(mux)
+	}
+	if d.History != nil && d.Identity != nil {
+		h.historyRoutes(mux)
 	}
 	if d.Salary != nil && d.Identity != nil {
 		h.salaryRoutes(mux)
