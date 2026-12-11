@@ -21,6 +21,7 @@ import (
 	"paysplit/internal/audit"
 	"paysplit/internal/catalog"
 	"paysplit/internal/config"
+	"paysplit/internal/dashboard"
 	"paysplit/internal/email"
 	"paysplit/internal/history"
 	"paysplit/internal/httpapi"
@@ -32,6 +33,7 @@ import (
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
+	"paysplit/internal/profile"
 	"paysplit/internal/reconcile"
 	"paysplit/internal/runnow"
 	"paysplit/internal/salaryacct"
@@ -40,6 +42,14 @@ import (
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
 )
+
+// noSalaryAccounts stands in for the salary service when it is switched off, so
+// the dashboard simply shows no salary account.
+type noSalaryAccounts struct{}
+
+func (noSalaryAccounts) Get(context.Context, identity.Principal) (salaryacct.Account, error) {
+	return salaryacct.Account{}, salaryacct.ErrNotFound
+}
 
 type systemClock struct{}
 
@@ -170,11 +180,23 @@ func run(log *slog.Logger) error {
 		log.Warn("MONNIFY_CONTRACT_CODE is not set: salary account endpoints are off")
 	}
 
+	var dashSalary dashboard.Salary = noSalaryAccounts{}
+	if salary != nil {
+		dashSalary = salary
+	}
+	profileSvc := &profile.Service{Store: postgres.NewProfileStore(pool)}
+	historySvc := &history.Service{Store: postgres.NewHistoryStore(pool)}
+	dashSvc := &dashboard.Service{
+		Profiles: profileSvc, Salary: dashSalary, Balances: postgres.NewHistoryStore(pool), Recent: historySvc, KYC: tracker,
+		Unread: postgres.NewNotificationStore(pool), NextStep: access.NextStep, Clock: clock,
+	}
+
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: &history.Service{Store: postgres.NewHistoryStore(pool)},
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: historySvc,
+			Dashboard: dashSvc, Profiles: profileSvc,
 			Notifications: &notifications.Service{Store: postgres.NewNotificationStore(pool)},
 			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
 		}),
