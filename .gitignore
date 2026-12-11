@@ -4,3 +4,11 @@
 .postman/
 postman/globals/
 postman/environments/
+
+# local files that must never be committed
+*.patch
+jar
+paysplit-export-*.json
+.postman/
+postman/globals/
+postman/environments/
