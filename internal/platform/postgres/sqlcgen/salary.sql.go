@@ -65,3 +65,16 @@ func (q *Queries) InsertSalaryAccount(ctx context.Context, arg InsertSalaryAccou
 	)
 	return i, err
 }
+
+const ensureUserSalaryLedgerAccounts = `-- name: EnsureUserSalaryLedgerAccounts :exec
+INSERT INTO ledger_accounts (user_id, kind, normal)
+SELECT $1::uuid, k, 'liability' FROM unnest(ARRAY['salary', 'in_flight']::text[]) AS k
+ON CONFLICT (user_id, kind) WHERE kind IN ('salary', 'in_flight') DO NOTHING
+`
+
+// A pay-in is booked to the user's salary account and a payout moves money
+// through their in-flight account, so both must exist before money can arrive.
+func (q *Queries) EnsureUserSalaryLedgerAccounts(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, ensureUserSalaryLedgerAccounts, userID)
+	return err
+}

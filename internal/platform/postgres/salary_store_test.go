@@ -137,3 +137,38 @@ func TestCreateSalaryAccountEndToEndOnPostgres(t *testing.T) {
 type nopSink struct{}
 
 func (nopSink) Audit(context.Context, identity.AuditEvent) error { return nil }
+
+func TestSavingASalaryAccountOpensTheLedgerAccountsAPayInNeeds(t *testing.T) {
+	f := newKYCFixture(t)
+	uid := f.newUser(t)
+	st := postgres.NewSalaryStore(f.pool)
+	count := func() int {
+		var n int
+		must(t, f.pool.QueryRow(f.ctx,
+			`SELECT count(*) FROM ledger_accounts WHERE user_id = $1 AND kind IN ('salary', 'in_flight')`, uid).Scan(&n))
+		return n
+	}
+	if count() != 0 {
+		t.Fatal("a new user must not have ledger accounts yet")
+	}
+	// A rejected save (bad number) must not leave half of the work behind.
+	bad := newAcct()
+	bad.Number = "123"
+	if _, err := st.Save(f.ctx, uid, bad); err == nil {
+		t.Fatal("a bad number was accepted")
+	}
+	if count() != 0 {
+		t.Fatal("a failed save left ledger accounts behind")
+	}
+	a := newAcct()
+	if _, err := st.Save(f.ctx, uid, a); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 2 {
+		t.Fatalf("want a salary and an in-flight account, have %d", count())
+	}
+	// Saving again, even with another account, changes nothing and adds nothing.
+	if got, err := st.Save(f.ctx, uid, newAcct()); err != nil || got != a || count() != 2 {
+		t.Fatalf("%+v %v accounts=%d", got, err, count())
+	}
+}
