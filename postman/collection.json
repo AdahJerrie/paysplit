@@ -437,6 +437,76 @@
       ]
     },
     {
+      "name": "Profile and dashboard",
+      "item": [
+        {
+          "name": "GET /dashboard - One-screen summary",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/dashboard",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "dashboard"
+              ]
+            },
+            "description": "Balances come from the ledger. expected_salary_date is an estimate, never a confirmation. salary_awaited is true when the expected day has passed with no credit this month. prompts lists what the user still has to do. Null fields mean not set up yet."
+          }
+        },
+        {
+          "name": "GET /profile - Country, phone and expected salary day",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/profile",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "profile"
+              ]
+            },
+            "description": "404 until the profile is first saved."
+          }
+        },
+        {
+          "name": "PUT /profile - Save country, phone and expected salary day",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/profile",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "profile"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"country\": \"NG\",\n  \"phone\": \"08012345678\",\n  \"expected_salary_day\": 25\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs a verified email. Nigerian numbers are stored as +234.... A day beyond a month's end uses that month's last day. Leave expected_salary_day out to clear it. The expected date never triggers a split."
+          }
+        }
+      ]
+    },
+    {
       "name": "Notifications",
       "item": [
         {

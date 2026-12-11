@@ -758,6 +758,195 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /dashboard:
+    get:
+      tags:
+      - Profile and dashboard
+      summary: One-screen summary
+      operationId: get_dashboard
+      description: Balances come from the ledger. expected_salary_date is an estimate, never a confirmation. salary_awaited
+        is true when the expected day has passed with no credit this month. prompts lists what the user still has
+        to do. Null fields mean not set up yet.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kyc:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                      next_step:
+                        type: string
+                  profile:
+                    type: object
+                    properties:
+                      country:
+                        type: string
+                      phone:
+                        type: string
+                      expected_salary_day:
+                        type: integer
+                  salary_account:
+                    type: object
+                    properties:
+                      account_number:
+                        type: string
+                      bank_name:
+                        type: string
+                      account_name:
+                        type: string
+                  salary_balance_kobo:
+                    type: integer
+                  wallet_total_kobo:
+                    type: integer
+                  expected_salary_date:
+                    type: string
+                  expected_salary_is_estimate:
+                    type: boolean
+                  salary_awaited:
+                    type: boolean
+                  unread_notifications:
+                    type: integer
+                  prompts:
+                    type: array
+                    items: {}
+                  recent_credits:
+                    type: array
+                    items: {}
+              example:
+                kyc:
+                  status: approved
+                  next_step: create your salary account
+                profile:
+                  country: NG
+                  phone: '+2348012345678'
+                  expected_salary_day: 25
+                salary_account:
+                  account_number: '6254727989'
+                  bank_name: Moniepoint Microfinance Bank
+                  account_name: Adaeze Okafor
+                salary_balance_kobo: 40000000
+                wallet_total_kobo: 10000000
+                expected_salary_date: '2026-12-25'
+                expected_salary_is_estimate: true
+                salary_awaited: false
+                unread_notifications: 2
+                prompts: []
+                recent_credits: []
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /profile:
+    get:
+      tags:
+      - Profile and dashboard
+      summary: Country, phone and expected salary day
+      operationId: get_profile
+      description: 404 until the profile is first saved.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  country:
+                    type: string
+                  phone:
+                    type: string
+                  expected_salary_day:
+                    type: integer
+              example:
+                country: NG
+                phone: '+2348012345678'
+                expected_salary_day: 25
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    put:
+      tags:
+      - Profile and dashboard
+      summary: Save country, phone and expected salary day
+      operationId: put_profile
+      description: Needs a verified email. Nigerian numbers are stored as +234.... A day beyond a month's end uses
+        that month's last day. Leave expected_salary_day out to clear it. The expected date never triggers a split.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                country:
+                  type: string
+                phone:
+                  type: string
+                expected_salary_day:
+                  type: integer
+            example:
+              country: NG
+              phone: 08012345678
+              expected_salary_day: 25
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  country:
+                    type: string
+                  phone:
+                    type: string
+                  expected_salary_day:
+                    type: integer
+              example:
+                country: NG
+                phone: '+2348012345678'
+                expected_salary_day: 25
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /notifications:
     get:
       tags:
