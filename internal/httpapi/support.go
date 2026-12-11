@@ -11,6 +11,7 @@ import (
 	"paysplit/internal/access"
 	"paysplit/internal/catalog"
 	"paysplit/internal/identity"
+	"paysplit/internal/kyc"
 )
 
 // SessionCookie is the cookie that carries the session token.
@@ -100,11 +101,18 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 401, errorBody{Error: "unauthenticated"})
 	case errors.Is(err, identity.ErrEmailNotVerified):
 		writeJSON(w, 403, errorBody{Error: "email_not_verified", Message: "verify your email address first"})
-	case errors.Is(err, identity.ErrRateLimited):
+	case errors.Is(err, identity.ErrRateLimited), errors.Is(err, kyc.ErrRateLimited):
 		w.Header().Set("Retry-After", "900")
 		writeJSON(w, 429, errorBody{Error: "rate_limited", Message: "too many attempts, try again later"})
 	case errors.Is(err, identity.ErrInvalidToken):
 		writeJSON(w, 400, errorBody{Error: "invalid_token", Message: "this link is invalid or has expired"})
+	case errors.Is(err, kyc.ErrInvalidInput):
+		writeJSON(w, 422, errorBody{Error: "validation", Fields: map[string]string{"bvn": "must be an 11-digit number"}})
+	case errors.Is(err, kyc.ErrUnavailable):
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
+	case errors.Is(err, kyc.ErrAlreadyVerified):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your identity is already verified"})
 	case errors.As(err, &kycE):
 		writeJSON(w, 403, errorBody{Error: "kyc_required", Status: string(kycE.Status), NextStep: access.NextStep(kycE.Status)})
 	case errors.Is(err, access.ErrNotFound):

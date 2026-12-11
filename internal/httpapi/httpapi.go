@@ -39,6 +39,10 @@ type Deps struct {
 	// Identity and Catalog are optional: their routes exist only when set.
 	Identity Identity
 	Catalog  Catalog
+	// KYC enables the verification endpoints. KYCSandbox adds the sandbox-only
+	// liveness shortcut; the config allows it only against sandbox providers.
+	KYC        KYC
+	KYCSandbox bool
 	// CookieSecure marks the session cookie Secure (always true in production;
 	// false only for local http).
 	CookieSecure bool
@@ -60,6 +64,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Catalog != nil && d.Identity != nil {
 		h.customerRoutes(mux)
+	}
+	if d.KYC != nil && d.Identity != nil {
+		h.kycRoutes(mux)
 	}
 	return mux
 }
