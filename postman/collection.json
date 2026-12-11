@@ -1,0 +1,803 @@
+{
+  "info": {
+    "name": "PaySplit API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Log in with POST /auth/login first; Postman keeps the session cookie. For POST /webhooks/monnify use scripts/simulate-payin.sh instead: the signature must be computed over the exact body."
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://paysplit-api-8xpt.onrender.com"
+    },
+    {
+      "key": "id",
+      "value": ""
+    },
+    {
+      "key": "webhook_signature",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "System",
+      "item": [
+        {
+          "name": "GET /health - Database ping",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /webhooks/monnify - Signed provider events",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "monnify-signature",
+                "value": "{{webhook_signature}}",
+                "description": "HMAC-SHA512 of the raw body with the Monnify client secret, hex"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/webhooks/monnify",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "webhooks",
+                "monnify"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventType\": \"SUCCESSFUL_TRANSACTION\",\n  \"eventData\": {\n    \"product\": {\n      \"reference\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\"\n    },\n    \"transactionReference\": \"MNFY|SIM|1\",\n    \"paymentStatus\": \"PAID\",\n    \"amountPaid\": 50000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "The signature is checked before anything is stored. The product reference is the user's id. Replays change nothing."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "POST /auth/register - Create an account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/register",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"first_name\": \"Adaeze\",\n  \"last_name\": \"Okafor\",\n  \"email\": \"you@example.com\",\n  \"password\": \"correct horse 42\",\n  \"confirm_password\": \"correct horse 42\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Always answers 202 for a valid request, so it does not reveal which emails exist. Passwords need 10 to 128 characters with a letter and a number."
+          }
+        },
+        {
+          "name": "POST /auth/verify-email - Verify the email address",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/verify-email",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "verify-email"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"TOKEN_FROM_EMAIL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /auth/resend-verification - Send the verification email again",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/resend-verification",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "resend-verification"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"you@example.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /auth/login - Sign in (sets the session cookie)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"you@example.com\",\n  \"password\": \"correct horse 42\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Sets the HttpOnly cookie paysplit_session."
+          }
+        },
+        {
+          "name": "POST /auth/logout - Sign out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/auth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /auth/forgot-password - Request a password reset email",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/forgot-password",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "forgot-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"you@example.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /auth/reset-password - Set a new password from the emailed token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/reset-password",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "reset-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"TOKEN_FROM_EMAIL\",\n  \"password\": \"new horse 4242\",\n  \"confirm_password\": \"new horse 4242\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Ends every session of the user."
+          }
+        },
+        {
+          "name": "GET /me - Who am I",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "me"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "KYC",
+      "item": [
+        {
+          "name": "GET /kyc/status - KYC status and next step",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/kyc/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /kyc/identity - Check a BVN against the registered name",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/kyc/identity",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "identity"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bvn\": \"22212345678\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs a verified email. The number is stored encrypted and never returned. A failed or not-found check is a normal 200 answer with the result."
+          }
+        },
+        {
+          "name": "POST /kyc/sandbox-approve - Skip the liveness step (sandbox demos only)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/kyc/sandbox-approve",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "sandbox-approve"
+              ]
+            },
+            "description": "Exists only when the server runs with KYC_SANDBOX_APPROVE=true, which the config allows only against a sandbox Monnify. Audited."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Salary account",
+      "item": [
+        {
+          "name": "POST /salary-account - Create (or return) the reserved salary account",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/salary-account",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "salary-account"
+              ]
+            },
+            "description": "Needs approved KYC. Routes exist only when MONNIFY_CONTRACT_CODE is set."
+          }
+        },
+        {
+          "name": "GET /salary-account - Show the salary account",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/salary-account",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "salary-account"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wallets",
+      "item": [
+        {
+          "name": "GET /wallets - List wallets with balances from the ledger",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/wallets",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /wallets - Create a wallet",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/wallets",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rent\",\n  \"category\": \"rent\",\n  \"target_kobo\": 0,\n  \"description\": \"Yearly rent pot\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Categories: savings, emergency, rent, bills, education, travel, investment, other. Amounts are integer kobo."
+          }
+        },
+        {
+          "name": "PATCH /wallets/{id} - Replace a wallet's editable fields",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/wallets/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rent\",\n  \"category\": \"rent\",\n  \"target_kobo\": 0,\n  \"description\": \"Yearly rent pot\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "DELETE /wallets/{id} - Delete a wallet",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/wallets/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Beneficiaries",
+      "item": [
+        {
+          "name": "GET /beneficiaries - List beneficiaries (account numbers masked)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "beneficiaries"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /beneficiaries - Add a beneficiary",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "beneficiaries"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"account_name\": \"A MUM\",\n  \"narration\": \"Monthly support\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Categories: family, personal, rent, utilities, education, bills, other. The account number is stored encrypted."
+          }
+        },
+        {
+          "name": "PATCH /beneficiaries/{id} - Replace a beneficiary's editable fields",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "beneficiaries",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"account_name\": \"A MUM\",\n  \"narration\": \"Monthly support\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "DELETE /beneficiaries/{id} - Delete a beneficiary",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "beneficiaries",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Rules",
+      "item": [
+        {
+          "name": "GET /rules - List rules",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /rules - Create a rule (starts as a draft)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rent pot\",\n  \"destination_type\": \"wallet\",\n  \"destination_id\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\",\n  \"method\": \"percentage\",\n  \"amount_kobo\": 0,\n  \"bps\": 2000,\n  \"priority\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "destination_type is wallet or beneficiary. method is fixed (amount_kobo > 0, bps 0) or percentage (bps 1 to 10000, amount_kobo 0). 2000 bps is 20%."
+          }
+        },
+        {
+          "name": "PATCH /rules/{id} - Replace a rule's editable fields",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/rules/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rent pot\",\n  \"destination_type\": \"wallet\",\n  \"destination_id\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\",\n  \"method\": \"percentage\",\n  \"amount_kobo\": 0,\n  \"bps\": 2000,\n  \"priority\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /rules/{id}/activate - Activate a rule",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rules/:id/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules",
+                ":id",
+                "activate"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "description": "Needs approved KYC."
+          }
+        },
+        {
+          "name": "POST /rules/{id}/pause - Pause a rule",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rules/:id/pause",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules",
+                ":id",
+                "pause"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "DELETE /rules/{id} - Delete a rule",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rules/:id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

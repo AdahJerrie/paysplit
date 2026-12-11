@@ -1,0 +1,1634 @@
+# Generated from the router's endpoint table; see docs/API_USAGE.md for a walkthrough.
+openapi: 3.0.3
+info:
+  title: PaySplit API
+  version: 1.0.0
+  description: 'Salary-splitting backend for Nigeria (naira). Sandbox providers only: no real money moves.
+
+
+    Sessions are a cookie (paysplit_session) set by POST /auth/login. Bodies are JSON, at most 64 KiB, with no unknown
+    fields. Money is integer kobo (`*_kobo`); percentages are basis points (`bps`, 2000 = 20%). Errors are `{"error":
+    "<code>", ...}`.'
+servers:
+- url: https://paysplit-api-8xpt.onrender.com
+  description: Render (free tier, sleeps when idle)
+- url: http://localhost:8080
+  description: Local
+security:
+- cookieAuth: []
+tags:
+- name: System
+- name: Auth
+- name: KYC
+- name: Salary account
+- name: Wallets
+- name: Beneficiaries
+- name: Rules
+paths:
+  /health:
+    get:
+      tags:
+      - System
+      summary: Database ping
+      operationId: get_health
+      security: []
+      responses:
+        '200':
+          description: Database reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: ok
+        '503':
+          description: service unavailable (Retry-After set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /webhooks/monnify:
+    post:
+      tags:
+      - System
+      summary: Signed provider events
+      operationId: post_webhooks_monnify
+      description: The signature is checked before anything is stored. The product reference is the user's id. Replays
+        change nothing.
+      security: []
+      parameters:
+      - name: monnify-signature
+        in: header
+        required: true
+        description: HMAC-SHA512 of the raw body with the Monnify client secret, hex
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                eventType:
+                  type: string
+                eventData:
+                  type: object
+                  properties:
+                    product:
+                      type: object
+                      properties:
+                        reference:
+                          type: string
+                    transactionReference:
+                      type: string
+                    paymentStatus:
+                      type: string
+                    amountPaid:
+                      type: integer
+            example:
+              eventType: SUCCESSFUL_TRANSACTION
+              eventData:
+                product:
+                  reference: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                transactionReference: MNFY|SIM|1
+                paymentStatus: PAID
+                amountPaid: 50000
+      responses:
+        '200':
+          description: Event recorded (or already recorded)
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: too_large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: could not process the event; the provider should send it again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/register:
+    post:
+      tags:
+      - Auth
+      summary: Create an account
+      operationId: post_auth_register
+      description: Always answers 202 for a valid request, so it does not reveal which emails exist. Passwords need
+        10 to 128 characters with a letter and a number.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name:
+                  type: string
+                last_name:
+                  type: string
+                email:
+                  type: string
+                password:
+                  type: string
+                confirm_password:
+                  type: string
+            example:
+              first_name: Adaeze
+              last_name: Okafor
+              email: you@example.com
+              password: correct horse 42
+              confirm_password: correct horse 42
+      responses:
+        '202':
+          description: Accepted; a verification email is sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: accepted
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/verify-email:
+    post:
+      tags:
+      - Auth
+      summary: Verify the email address
+      operationId: post_auth_verify_email
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+            example:
+              token: TOKEN_FROM_EMAIL
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: verified
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/resend-verification:
+    post:
+      tags:
+      - Auth
+      summary: Send the verification email again
+      operationId: post_auth_resend_verification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+            example:
+              email: you@example.com
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: accepted
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/login:
+    post:
+      tags:
+      - Auth
+      summary: Sign in (sets the session cookie)
+      operationId: post_auth_login
+      description: Sets the HttpOnly cookie paysplit_session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+            example:
+              email: you@example.com
+              password: correct horse 42
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: signed_in
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/logout:
+    post:
+      tags:
+      - Auth
+      summary: Sign out
+      operationId: post_auth_logout
+      responses:
+        '204':
+          description: Signed out
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/forgot-password:
+    post:
+      tags:
+      - Auth
+      summary: Request a password reset email
+      operationId: post_auth_forgot_password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+            example:
+              email: you@example.com
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: accepted
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/reset-password:
+    post:
+      tags:
+      - Auth
+      summary: Set a new password from the emailed token
+      operationId: post_auth_reset_password
+      description: Ends every session of the user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                password:
+                  type: string
+                confirm_password:
+                  type: string
+            example:
+              token: TOKEN_FROM_EMAIL
+              password: new horse 4242
+              confirm_password: new horse 4242
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+              example:
+                status: password_changed
+        '400':
+          description: bad_request or invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /me:
+    get:
+      tags:
+      - Auth
+      summary: Who am I
+      operationId: get_me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id:
+                    type: string
+                  email_verified:
+                    type: boolean
+              example:
+                user_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                email_verified: true
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /kyc/status:
+    get:
+      tags:
+      - KYC
+      summary: KYC status and next step
+      operationId: get_kyc_status
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  identity_check:
+                    type: string
+                  liveness_check:
+                    type: string
+                  next_step:
+                    type: string
+              example:
+                status: approved
+                identity_check: passed
+                liveness_check: passed
+                next_step: create your salary account
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /kyc/identity:
+    post:
+      tags:
+      - KYC
+      summary: Check a BVN against the registered name
+      operationId: post_kyc_identity
+      description: Needs a verified email. The number is stored encrypted and never returned. A failed or not-found
+        check is a normal 200 answer with the result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                bvn:
+                  type: string
+            example:
+              bvn: '22212345678'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  identity_check:
+                    type: string
+                  next_step:
+                    type: string
+                  message:
+                    type: string
+              example:
+                status: in_progress
+                identity_check: passed
+                next_step: finish the liveness check
+                message: Identity confirmed. Complete the liveness check to finish.
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: service unavailable (Retry-After set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /kyc/sandbox-approve:
+    post:
+      tags:
+      - KYC
+      summary: Skip the liveness step (sandbox demos only)
+      operationId: post_kyc_sandbox_approve
+      description: Exists only when the server runs with KYC_SANDBOX_APPROVE=true, which the config allows only
+        against a sandbox Monnify. Audited.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  next_step:
+                    type: string
+                  message:
+                    type: string
+              example:
+                status: approved
+                next_step: create your salary account
+                message: 'Sandbox only: the liveness step was marked passed without a check.'
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /salary-account:
+    post:
+      tags:
+      - Salary account
+      summary: Create (or return) the reserved salary account
+      operationId: post_salary_account
+      description: Needs approved KYC. Routes exist only when MONNIFY_CONTRACT_CODE is set.
+      responses:
+        '201':
+          description: Created; 200 if the user already had one
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_number:
+                    type: string
+                  bank_name:
+                    type: string
+                  account_name:
+                    type: string
+              example:
+                account_number: '6254727989'
+                bank_name: Moniepoint Microfinance Bank
+                account_name: Adaeze Okafor
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: service unavailable (Retry-After set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      tags:
+      - Salary account
+      summary: Show the salary account
+      operationId: get_salary_account
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_number:
+                    type: string
+                  bank_name:
+                    type: string
+                  account_name:
+                    type: string
+              example:
+                account_number: '6254727989'
+                bank_name: Moniepoint Microfinance Bank
+                account_name: Adaeze Okafor
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /wallets:
+    get:
+      tags:
+      - Wallets
+      summary: List wallets with balances from the ledger
+      operationId: get_wallets
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        category:
+                          type: string
+                        target_kobo:
+                          type: integer
+                        description:
+                          type: string
+                        balance_kobo:
+                          type: integer
+                        created_at:
+                          type: string
+              example:
+                wallets:
+                - id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  name: Rent
+                  category: rent
+                  target_kobo: 0
+                  description: ''
+                  balance_kobo: 0
+                  created_at: '2026-12-11T09:00:00Z'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      tags:
+      - Wallets
+      summary: Create a wallet
+      operationId: post_wallets
+      description: 'Categories: savings, emergency, rent, bills, education, travel, investment, other. Amounts are
+        integer kobo.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                category:
+                  type: string
+                target_kobo:
+                  type: integer
+                description:
+                  type: string
+            example:
+              name: Rent
+              category: rent
+              target_kobo: 0
+              description: Yearly rent pot
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  category:
+                    type: string
+                  target_kobo:
+                    type: integer
+                  description:
+                    type: string
+                  balance_kobo:
+                    type: integer
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent
+                category: rent
+                target_kobo: 0
+                description: ''
+                balance_kobo: 0
+                created_at: '2026-12-11T09:00:00Z'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /wallets/{id}:
+    patch:
+      tags:
+      - Wallets
+      summary: Replace a wallet's editable fields
+      operationId: patch_wallets_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                category:
+                  type: string
+                target_kobo:
+                  type: integer
+                description:
+                  type: string
+            example:
+              name: Rent
+              category: rent
+              target_kobo: 0
+              description: Yearly rent pot
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  category:
+                    type: string
+                  target_kobo:
+                    type: integer
+                  description:
+                    type: string
+                  balance_kobo:
+                    type: integer
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent
+                category: rent
+                target_kobo: 0
+                description: ''
+                balance_kobo: 0
+                created_at: '2026-12-11T09:00:00Z'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags:
+      - Wallets
+      summary: Delete a wallet
+      operationId: delete_wallets_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /beneficiaries:
+    get:
+      tags:
+      - Beneficiaries
+      summary: List beneficiaries (account numbers masked)
+      operationId: get_beneficiaries
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  beneficiaries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        category:
+                          type: string
+                        bank_code:
+                          type: string
+                        bank_name:
+                          type: string
+                        account_number:
+                          type: string
+                        account_name:
+                          type: string
+                        narration:
+                          type: string
+                        created_at:
+                          type: string
+              example:
+                beneficiaries:
+                - id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  name: Mum
+                  category: family
+                  bank_code: 058
+                  bank_name: GTBank
+                  account_number: '******6789'
+                  account_name: A MUM
+                  narration: Monthly support
+                  created_at: '2026-12-11T09:00:00Z'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      tags:
+      - Beneficiaries
+      summary: Add a beneficiary
+      operationId: post_beneficiaries
+      description: 'Categories: family, personal, rent, utilities, education, bills, other. The account number is
+        stored encrypted.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                category:
+                  type: string
+                bank_code:
+                  type: string
+                bank_name:
+                  type: string
+                account_number:
+                  type: string
+                account_name:
+                  type: string
+                narration:
+                  type: string
+            example:
+              name: Mum
+              category: family
+              bank_code: 058
+              bank_name: GTBank
+              account_number: 0123456789
+              account_name: A MUM
+              narration: Monthly support
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  category:
+                    type: string
+                  bank_code:
+                    type: string
+                  bank_name:
+                    type: string
+                  account_number:
+                    type: string
+                  account_name:
+                    type: string
+                  narration:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Mum
+                category: family
+                bank_code: 058
+                bank_name: GTBank
+                account_number: '******6789'
+                account_name: A MUM
+                narration: Monthly support
+                created_at: '2026-12-11T09:00:00Z'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /beneficiaries/{id}:
+    patch:
+      tags:
+      - Beneficiaries
+      summary: Replace a beneficiary's editable fields
+      operationId: patch_beneficiaries_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                category:
+                  type: string
+                bank_code:
+                  type: string
+                bank_name:
+                  type: string
+                account_number:
+                  type: string
+                account_name:
+                  type: string
+                narration:
+                  type: string
+            example:
+              name: Mum
+              category: family
+              bank_code: 058
+              bank_name: GTBank
+              account_number: 0123456789
+              account_name: A MUM
+              narration: Monthly support
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  category:
+                    type: string
+                  bank_code:
+                    type: string
+                  bank_name:
+                    type: string
+                  account_number:
+                    type: string
+                  account_name:
+                    type: string
+                  narration:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Mum
+                category: family
+                bank_code: 058
+                bank_name: GTBank
+                account_number: '******6789'
+                account_name: A MUM
+                narration: Monthly support
+                created_at: '2026-12-11T09:00:00Z'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags:
+      - Beneficiaries
+      summary: Delete a beneficiary
+      operationId: delete_beneficiaries_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /rules:
+    get:
+      tags:
+      - Rules
+      summary: List rules
+      operationId: get_rules
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        destination_type:
+                          type: string
+                        destination_id:
+                          type: string
+                        method:
+                          type: string
+                        amount_kobo:
+                          type: integer
+                        bps:
+                          type: integer
+                        priority:
+                          type: integer
+                        status:
+                          type: string
+                        created_at:
+                          type: string
+              example:
+                rules:
+                - id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  name: Rent pot
+                  destination_type: wallet
+                  destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                  method: percentage
+                  amount_kobo: 0
+                  bps: 2000
+                  priority: 1
+                  status: draft
+                  created_at: '2026-12-11T09:00:00Z'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      tags:
+      - Rules
+      summary: Create a rule (starts as a draft)
+      operationId: post_rules
+      description: destination_type is wallet or beneficiary. method is fixed (amount_kobo > 0, bps 0) or percentage
+        (bps 1 to 10000, amount_kobo 0). 2000 bps is 20%.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                destination_type:
+                  type: string
+                destination_id:
+                  type: string
+                method:
+                  type: string
+                amount_kobo:
+                  type: integer
+                bps:
+                  type: integer
+                priority:
+                  type: integer
+            example:
+              name: Rent pot
+              destination_type: wallet
+              destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+              method: percentage
+              amount_kobo: 0
+              bps: 2000
+              priority: 1
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  destination_type:
+                    type: string
+                  destination_id:
+                    type: string
+                  method:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  bps:
+                    type: integer
+                  priority:
+                    type: integer
+                  status:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent pot
+                destination_type: wallet
+                destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                method: percentage
+                amount_kobo: 0
+                bps: 2000
+                priority: 1
+                status: draft
+                created_at: '2026-12-11T09:00:00Z'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /rules/{id}:
+    patch:
+      tags:
+      - Rules
+      summary: Replace a rule's editable fields
+      operationId: patch_rules_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                destination_type:
+                  type: string
+                destination_id:
+                  type: string
+                method:
+                  type: string
+                amount_kobo:
+                  type: integer
+                bps:
+                  type: integer
+                priority:
+                  type: integer
+            example:
+              name: Rent pot
+              destination_type: wallet
+              destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+              method: percentage
+              amount_kobo: 0
+              bps: 2000
+              priority: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  destination_type:
+                    type: string
+                  destination_id:
+                    type: string
+                  method:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  bps:
+                    type: integer
+                  priority:
+                    type: integer
+                  status:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent pot
+                destination_type: wallet
+                destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                method: percentage
+                amount_kobo: 0
+                bps: 2000
+                priority: 1
+                status: draft
+                created_at: '2026-12-11T09:00:00Z'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags:
+      - Rules
+      summary: Delete a rule
+      operationId: delete_rules_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /rules/{id}/activate:
+    post:
+      tags:
+      - Rules
+      summary: Activate a rule
+      operationId: post_rules_id_activate
+      description: Needs approved KYC.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  destination_type:
+                    type: string
+                  destination_id:
+                    type: string
+                  method:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  bps:
+                    type: integer
+                  priority:
+                    type: integer
+                  status:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent pot
+                destination_type: wallet
+                destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                method: percentage
+                amount_kobo: 0
+                bps: 2000
+                priority: 1
+                status: active
+                created_at: '2026-12-11T09:00:00Z'
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /rules/{id}/pause:
+    post:
+      tags:
+      - Rules
+      summary: Pause a rule
+      operationId: post_rules_id_pause
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  destination_type:
+                    type: string
+                  destination_id:
+                    type: string
+                  method:
+                    type: string
+                  amount_kobo:
+                    type: integer
+                  bps:
+                    type: integer
+                  priority:
+                    type: integer
+                  status:
+                    type: string
+                  created_at:
+                    type: string
+              example:
+                id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                name: Rent pot
+                destination_type: wallet
+                destination_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+                method: percentage
+                amount_kobo: 0
+                bps: 2000
+                priority: 1
+                status: paused
+                created_at: '2026-12-11T09:00:00Z'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: paysplit_session
+  schemas:
+    Error:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: string
+          example: validation
+        message:
+          type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+        status:
+          type: string
+        next_step:
+          type: string
