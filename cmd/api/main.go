@@ -28,6 +28,7 @@ import (
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/money"
 	"paysplit/internal/notifications"
 	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/bytid"
@@ -102,7 +103,8 @@ func run(log *slog.Logger) error {
 	}
 
 	clock := systemClock{}
-	splitSvc := split.NewService(postgres.NewSplitStore(pool), clock)
+	splitSvc := split.NewService(postgres.NewSplitStore(pool), clock).
+		WithLimits(money.Kobo(cfg.MaxTransferKobo), money.Kobo(cfg.MaxDailyTransferKobo))
 	tracker := &kyc.Tracker{Profiles: postgres.NewKYCStore(pool)}
 	webhookSvc := webhook.NewService(parser, postgres.NewWebhookStore(pool), postgres.NewActiveRulesSource(pool), splitSvc, clock).
 		WithEligibility(tracker)
@@ -123,7 +125,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		mails := &email.Handler{Users: users, Sender: mailer, BaseURL: cfg.AppBaseURL}
+		mails := &email.Handler{Users: users, Sender: mailer, BaseURL: cfg.AppBaseURL, Opener: cipher}
 		outbox.Handlers[split.TopicEmail] = mails.Handle
 	} else {
 		log.Warn("email is not configured: verification and reset emails will wait in the outbox")
@@ -153,10 +155,10 @@ func run(log *slog.Logger) error {
 	}
 
 	idStore := postgres.NewIdentityStore(pool)
-	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore}
+	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
 	auditor := access.StoreAuditor{Store: idStore}
 	catSvc := &catalog.Service{
-		Store: postgres.NewCatalogStore(pool), Cipher: cipher,
+		Store: postgres.NewCatalogStore(pool), Cipher: cipher, Names: payments,
 		Guard: access.Guard{KYC: tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor},
 		AuditFailed: func(a audit.Action, err error) {
 			log.Error("audit write failed", "action", string(a), "error", err.Error())
@@ -227,6 +229,10 @@ func run(log *slog.Logger) error {
 			Notifications: noteSvc,
 			Export:        exportSvc,
 			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, SessionTTL: idSvc.Config.SessionTTL,
+			Edge: httpapi.Edge{
+				AllowedOrigins: cfg.AllowedOrigins, PerMinute: cfg.RateLimitPerMin, StrictPerMinute: cfg.AuthRateLimitPerMin,
+				TrustedProxyHops: cfg.TrustedProxyHops,
+			},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
