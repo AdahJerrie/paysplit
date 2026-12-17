@@ -20,9 +20,27 @@ var (
 	ErrCreditNotFound = errors.New("salary credit not found")
 	// ErrLineNotFound means no execution line has that transfer reference.
 	ErrLineNotFound = errors.New("no execution line for this transfer reference")
+	// ErrUnsplitCreditsFirst means a settled credit still has no execution.
+	// It is split on its own terms (percentages of that payment) before any
+	// leftover balance is touched.
+	ErrUnsplitCreditsFirst = errors.New("a salary credit is still waiting to be split")
+	// ErrNoBalance means the salary account holds nothing to split.
+	ErrNoBalance = errors.New("no salary balance to split")
+	// ErrBalanceChanged means the balance is no longer the amount the user
+	// reviewed, so nothing was done.
+	ErrBalanceChanged = errors.New("salary balance changed since it was reviewed")
 	// ErrUnknownWallet means a wallet rule points at a wallet account that is not
 	// the user's. Nothing is written.
 	ErrUnknownWallet = errors.New("wallet account not found for user")
+)
+
+// BalanceProvider and BalanceRefPrefix mark a credit row that stands for money
+// already in the salary account being offered for splitting again (leftover
+// remainder, refunded transfers). It is not income: no pay-in journal exists
+// for it, and lists of salary received leave it out.
+const (
+	BalanceProvider  = "paysplit"
+	BalanceRefPrefix = "balance:"
 )
 
 // Trigger records why an execution ran. Run Now is recorded as manual.
@@ -180,6 +198,21 @@ type Tx interface {
 	Enqueue(ctx context.Context, m OutboxMessage) error
 	Notify(ctx context.Context, n Notification) error
 
+	// LockUser takes a lock, held until the transaction ends, that serialises
+	// balance runs and limit checks of one user.
+	LockUser(ctx context.Context, userID string) error
+	// BeneficiaryOutflow is what the user's beneficiary transfers of the last
+	// 24 hours hold: lines still pending or successful. Failed, reversed and
+	// skipped lines gave the money back (or never took it) and do not count.
+	BeneficiaryOutflow(ctx context.Context, userID string) (money.Kobo, error)
+	// SalaryBalance is the balance of a salary ledger account.
+	SalaryBalance(ctx context.Context, accountID string) (money.Kobo, error)
+	// UnsplitCredits counts the user's credits that have no execution.
+	UnsplitCredits(ctx context.Context, userID string) (int, error)
+	// InsertBalanceCredit records the credit row of a balance run and returns
+	// its id. No ledger journal is posted: the money is already there.
+	InsertBalanceCredit(ctx context.Context, userID string, amount money.Kobo, at time.Time) (string, error)
+
 	// LockExecution takes a row lock on the execution until the transaction
 	// ends, so settlements of its lines run one at a time.
 	LockExecution(ctx context.Context, id string) (ExecutionRecord, error)
@@ -199,10 +232,22 @@ type Tx interface {
 type Service struct {
 	store Store
 	clock Clock
+	// perTransfer and daily cap what one user may send to beneficiaries (kobo,
+	// 0 = no cap). See WithLimits.
+	perTransfer, daily money.Kobo
 }
 
 func NewService(store Store, clock Clock) *Service {
 	return &Service{store: store, clock: clock}
+}
+
+// WithLimits sets the verified-tier transfer limits: the most one beneficiary
+// transfer may send, and the most all of a user's beneficiary transfers may
+// send in 24 hours. A line over a limit is skipped whole and the user is told
+// why. Zero means no limit. Call it while wiring, before the service is shared.
+func (s *Service) WithLimits(perTransfer, daily money.Kobo) *Service {
+	s.perTransfer, s.daily = perTransfer, daily
+	return s
 }
 
 // LineResult is one rule's outcome as recorded.
@@ -258,7 +303,19 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 	if err != nil {
 		return Result{}, err
 	}
-	plan, err := allocation.Execute(credit.Amount, rules)
+	var lim allocation.Limits
+	if s.perTransfer > 0 || s.daily > 0 {
+		// Two runs of one user must not both see the same headroom.
+		if err := tx.LockUser(ctx, credit.UserID); err != nil {
+			return Result{}, err
+		}
+		sent, err := tx.BeneficiaryOutflow(ctx, credit.UserID)
+		if err != nil {
+			return Result{}, err
+		}
+		lim = allocation.Limits{PerTransfer: s.perTransfer, Daily: s.daily, SentToday: sent}
+	}
+	plan, err := allocation.ExecuteWithLimits(credit.Amount, rules, lim)
 	if err != nil {
 		return Result{}, fmt.Errorf("allocate: %w", err)
 	}
@@ -270,6 +327,7 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 	// Decide everything before writing anything.
 	type step struct {
 		line    NewLine
+		reason  allocation.SkipReason
 		name    string
 		journal []ledger.Posting
 		event   JournalEvent
@@ -281,7 +339,7 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 		if err != nil {
 			return Result{}, err
 		}
-		st := step{name: l.Rule.Name, line: NewLine{
+		st := step{name: l.Rule.Name, reason: l.Reason, line: NewLine{
 			RuleID:          l.Rule.ID,
 			DestinationType: l.Rule.DestinationType,
 			DestinationID:   l.Rule.DestinationID,
@@ -362,7 +420,7 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 				return Result{}, err
 			}
 		case LineSkippedInsufficientFunds:
-			if err := s.alertSkipped(ctx, tx, credit, execID, st.line, st.name); err != nil {
+			if err := s.alertSkipped(ctx, tx, credit, execID, st.line, st.name, st.reason); err != nil {
 				return Result{}, err
 			}
 		}
@@ -383,20 +441,92 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 	return out, nil
 }
 
+// SalaryFunds is what a balance run could split now: the salary account
+// balance, and how many credits must be split first.
+func (s *Service) SalaryFunds(ctx context.Context, userID string) (balance money.Kobo, unsplit int, err error) {
+	err = s.store.InTx(ctx, func(tx Tx) error {
+		acct, err := tx.Accounts(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if unsplit, err = tx.UnsplitCredits(ctx, userID); err != nil {
+			return err
+		}
+		balance, err = tx.SalaryBalance(ctx, acct.Salary)
+		return err
+	})
+	return balance, unsplit, err
+}
+
+// ExecuteBalance splits the money sitting in the user's salary account (what
+// earlier splits left over, and what failed transfers gave back) by the given
+// rules. expected is the balance the user reviewed; if the balance is
+// different now nothing is done. Percentages are of the amount being split.
+//
+// One transaction takes the user's lock, checks that no credit is waiting,
+// reads the balance, writes the credit row of the run and splits it like any
+// other credit, as a manual execution. Two runs at once cannot both see the
+// same money: the second waits for the lock and then finds nothing.
+func (s *Service) ExecuteBalance(ctx context.Context, userID string, expected money.Kobo, rules []allocation.Rule) (Result, error) {
+	var out Result
+	err := s.store.InTx(ctx, func(tx Tx) error {
+		if err := tx.LockUser(ctx, userID); err != nil {
+			return err
+		}
+		acct, err := tx.Accounts(ctx, userID)
+		if err != nil {
+			return err
+		}
+		n, err := tx.UnsplitCredits(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrUnsplitCreditsFirst
+		}
+		bal, err := tx.SalaryBalance(ctx, acct.Salary)
+		if err != nil {
+			return err
+		}
+		if bal <= 0 {
+			return ErrNoBalance
+		}
+		if bal != expected {
+			return ErrBalanceChanged
+		}
+		id, err := tx.InsertBalanceCredit(ctx, userID, bal, s.clock.Now())
+		if err != nil {
+			return err
+		}
+		out, err = s.ExecuteIn(ctx, tx, id, rules, TriggerManual)
+		return err
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	return out, nil
+}
+
 // alertSkipped tells the user, in app and by email, that a rule was skipped.
-func (s *Service) alertSkipped(ctx context.Context, tx Tx, credit Credit, execID string, l NewLine, ruleName string) error {
+func (s *Service) alertSkipped(ctx context.Context, tx Tx, credit Credit, execID string, l NewLine, ruleName string, reason allocation.SkipReason) error {
+	title := "Rule skipped: insufficient funds"
+	body := fmt.Sprintf("%q needed ₦%s but only ₦%s was available, so nothing was sent.",
+		ruleName, money.FormatNaira(l.Requested), money.FormatNaira(l.Available))
+	if reason == allocation.ReasonTransferLimit {
+		title = "Rule skipped: transfer limit"
+		body = fmt.Sprintf("%q would send ₦%s, but your transfer limit only leaves room for ₦%s, so nothing was sent. The money stays in your salary account.",
+			ruleName, money.FormatNaira(l.Requested), money.FormatNaira(l.Available))
+	}
 	err := tx.Notify(ctx, Notification{
-		UserID: credit.UserID, Kind: NotifyInsufficientFunds, Title: "Rule skipped: insufficient funds",
-		Body: fmt.Sprintf("%q needed ₦%s but only ₦%s was available, so nothing was sent.",
-			ruleName, money.FormatNaira(l.Requested), money.FormatNaira(l.Available)),
-		Metadata: map[string]any{"execution_id": execID, "rule_id": l.RuleID},
+		UserID: credit.UserID, Kind: NotifyInsufficientFunds, Title: title, Body: body,
+		Metadata: map[string]any{"execution_id": execID, "rule_id": l.RuleID, "reason": string(reasonOrDefault(reason))},
 	})
 	if err != nil {
 		return err
 	}
 	job, err := json.Marshal(EmailJob{Template: "insufficient_funds", UserID: credit.UserID, Data: map[string]any{
 		"execution_id": execID, "rule_id": l.RuleID, "rule_name": ruleName,
-		"requested_kobo": int64(l.Requested), "available_kobo": int64(l.Available),
+		"requested_kobo": int64(l.Requested), "available_kobo": int64(l.Available), "reason": string(reasonOrDefault(reason)),
 	}})
 	if err != nil {
 		return err
@@ -410,4 +540,11 @@ func count(n int, one, many string) string {
 		return fmt.Sprintf("%d %s", n, one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+func reasonOrDefault(r allocation.SkipReason) allocation.SkipReason {
+	if r == "" {
+		return allocation.ReasonInsufficientFunds
+	}
+	return r
 }
