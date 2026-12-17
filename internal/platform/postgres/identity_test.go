@@ -11,6 +11,7 @@ import (
 
 	"paysplit/internal/identity"
 	"paysplit/internal/platform/postgres"
+	"paysplit/internal/secret"
 )
 
 // pgHasher keeps the tests independent of argon2's cost.
@@ -30,7 +31,7 @@ type idFixture struct {
 func newIDFixture(t *testing.T) idFixture {
 	f := newExecFixture(t)
 	st := postgres.NewIdentityStore(f.pool)
-	return idFixture{execFixture: f, st: st, svc: &identity.Service{Store: st, Hasher: pgHasher{}, Limiter: st}}
+	return idFixture{execFixture: f, st: st, svc: &identity.Service{Store: st, Hasher: pgHasher{}, Limiter: st, Sealer: idTestCipher}}
 }
 
 const idPW = "correct horse 9 battery"
@@ -51,10 +52,15 @@ func (f idFixture) userID(t *testing.T, email string) string {
 
 // emailToken reads the raw token out of the newest queued email of a template.
 func (f idFixture) emailToken(t *testing.T, userID, template string) string {
-	var tok string
-	must(t, f.pool.QueryRow(f.ctx, `SELECT payload->'data'->>'token' FROM outbox_messages
+	var sealed, id string
+	must(t, f.pool.QueryRow(f.ctx, `SELECT payload->'data'->>'token_sealed', payload->'data'->>'token_id' FROM outbox_messages
 		WHERE topic='email.send' AND payload->>'template'=$1 AND payload->>'user_id'=$2
-		ORDER BY created_at DESC, id DESC LIMIT 1`, template, userID).Scan(&tok))
+		ORDER BY created_at DESC, id DESC LIMIT 1`, template, userID).Scan(&sealed, &id))
+	tok, err := idTestCipher.Decrypt(sealed, secret.EmailTokenContext(id))
+	must(t, err)
+	if n := f.count(t, `SELECT count(*) FROM outbox_messages WHERE payload::text LIKE '%' || $1 || '%'`, tok); n != 0 {
+		t.Fatal("raw token stored in the outbox")
+	}
 	return tok
 }
 
@@ -315,3 +321,12 @@ func TestIdentityTablesRefuseWhatTheyShould(t *testing.T) {
 		})
 	}
 }
+
+// idTestCipher seals tokens in these tests; the key is fixed and worthless.
+var idTestCipher = func() *secret.Cipher {
+	c, err := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
