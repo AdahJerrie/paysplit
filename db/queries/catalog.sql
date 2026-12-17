@@ -96,4 +96,4 @@ SELECT r.id, r.name, r.wallet_id, r.beneficiary_id, r.method, r.amount_kobo, r.b
  ORDER BY r.priority, r.created_at, r.id;
 
 -- name: GetLastSalaryKobo :one
-SELECT amount_kobo FROM salary_credits WHERE user_id = $1 ORDER BY settled_at DESC, created_at DESC, id DESC LIMIT 1;
+SELECT amount_kobo FROM salary_credits WHERE user_id = $1 AND provider <> 'paysplit' ORDER BY settled_at DESC, created_at DESC, id DESC LIMIT 1;

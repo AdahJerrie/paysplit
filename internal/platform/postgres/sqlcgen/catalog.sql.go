@@ -51,7 +51,7 @@ func (q *Queries) GetBeneficiary(ctx context.Context, id string) (Beneficiary, e
 }
 
 const getLastSalaryKobo = `-- name: GetLastSalaryKobo :one
-SELECT amount_kobo FROM salary_credits WHERE user_id = $1 ORDER BY settled_at DESC, created_at DESC, id DESC LIMIT 1
+SELECT amount_kobo FROM salary_credits WHERE user_id = $1 AND provider <> 'paysplit' ORDER BY settled_at DESC, created_at DESC, id DESC LIMIT 1
 `
 
 func (q *Queries) GetLastSalaryKobo(ctx context.Context, userID string) (int64, error) {

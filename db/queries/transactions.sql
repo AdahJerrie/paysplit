@@ -8,7 +8,7 @@ WITH tx AS (
          'Salary received'::text AS description, ''::text AS destination_id, ''::text AS destination_name,
          c.id::text AS credit_id, ''::text AS rule_name, ''::text AS execution_id
     FROM salary_credits c
-   WHERE c.user_id = $1::uuid
+   WHERE c.user_id = $1::uuid AND c.provider <> 'paysplit'
   UNION ALL
   SELECT 'ln_' || l.id::text,
          CASE l.destination_type WHEN 'wallet' THEN 'wallet_allocation' ELSE 'beneficiary_transfer' END,
