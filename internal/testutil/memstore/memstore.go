@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"paysplit/internal/allocation"
 	"paysplit/internal/ledger"
 	"paysplit/internal/money"
 	"paysplit/internal/split"
@@ -53,6 +54,8 @@ type DB struct {
 	Journals   map[string][]ledger.Posting // by reference
 	Outbox     []split.OutboxMessage
 	Notes      []split.Notification
+	// Issues are reconciliation issues, keyed by kind|reference.
+	Issues map[string]string
 
 	// FailPost, when set, is asked before every journal post (1-based count).
 	FailPost func(n int) error
@@ -71,6 +74,7 @@ func New() *DB {
 		Executions: map[string]split.NewExecution{},
 		ExecIDs:    map[string]string{},
 		Journals:   map[string][]ledger.Posting{},
+		Issues:     map[string]string{},
 	}
 }
 
@@ -85,7 +89,11 @@ func (d *DB) clone() *DB {
 		Executions: map[string]split.NewExecution{},
 		ExecIDs:    map[string]string{},
 		Journals:   map[string][]ledger.Posting{},
+		Issues:     map[string]string{},
 		FailPost:   d.FailPost,
+	}
+	for k, v := range d.Issues {
+		c.Issues[k] = v
 	}
 	for k, v := range d.Credits {
 		c.Credits[k] = v
@@ -112,7 +120,7 @@ func (d *DB) clone() *DB {
 }
 
 func (d *DB) commit(w *DB) {
-	d.Credits, d.CreditRefs, d.Inbox = w.Credits, w.CreditRefs, w.Inbox
+	d.Credits, d.CreditRefs, d.Inbox, d.Issues = w.Credits, w.CreditRefs, w.Inbox, w.Issues
 	d.Executions, d.ExecIDs, d.Lines, d.Journals, d.Outbox, d.Notes =
 		w.Executions, w.ExecIDs, w.Lines, w.Journals, w.Outbox, w.Notes
 }
@@ -166,6 +174,47 @@ func (t *Tx) WalletAccount(_ context.Context, user, wallet string) (string, erro
 		return "", split.ErrUnknownWallet
 	}
 	return "acct-" + wallet, nil
+}
+
+func (t *Tx) LockUser(context.Context, string) error { return nil }
+
+func (t *Tx) SalaryBalance(_ context.Context, account string) (money.Kobo, error) {
+	return t.db.Balance(account), nil
+}
+
+// UnsplitCredits counts the user's credits that have no execution.
+// BeneficiaryOutflow sums the user's beneficiary lines that still hold money.
+// The in-memory store has no timestamps, so every line counts as "today".
+func (t *Tx) BeneficiaryOutflow(_ context.Context, user string) (money.Kobo, error) {
+	var sum money.Kobo
+	for _, l := range t.db.Lines {
+		if l.DestinationType != allocation.DestinationBeneficiary || (l.Status != split.LinePending && l.Status != split.LineSuccessful) {
+			continue
+		}
+		if credit := t.db.Credits[t.db.Executions[l.ExecutionID].CreditID]; credit.UserID == user {
+			sum += l.Requested
+		}
+	}
+	return sum, nil
+}
+
+func (t *Tx) UnsplitCredits(_ context.Context, user string) (int, error) {
+	n := 0
+	for id, c := range t.db.Credits {
+		if c.UserID != user {
+			continue
+		}
+		if _, ok := t.db.ExecIDs[id]; !ok {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (t *Tx) InsertBalanceCredit(_ context.Context, user string, amount money.Kobo, _ time.Time) (string, error) {
+	id := fmt.Sprintf("credit-balance-%d", len(t.db.Credits)+1)
+	t.db.Credits[id] = split.Credit{ID: id, UserID: user, Amount: amount}
+	return id, nil
 }
 
 func (t *Tx) PSPAccount(context.Context) (string, error) { return t.db.PSP, nil }
@@ -313,6 +362,15 @@ func (t *Tx) FinishInbox(_ context.Context, provider, eventID, status, note stri
 	}
 	row.Status, row.Note = status, note
 	t.db.Inbox[k] = row
+	return nil
+}
+
+// RaiseIssue implements webhook.Tx: one issue per kind and reference.
+func (t *Tx) RaiseIssue(_ context.Context, kind, reference, _, detail string) error {
+	k := kind + "|" + reference
+	if _, ok := t.db.Issues[k]; !ok {
+		t.db.Issues[k] = detail
+	}
 	return nil
 }
 

@@ -74,6 +74,21 @@ func (t *webhookTx) FinishInbox(ctx context.Context, provider, eventID, status, 
 	return nil
 }
 
+// RaiseIssue inserts one reconciliation issue per (kind, reference) in the
+// event's own transaction; a repeat changes nothing.
+func (t *webhookTx) RaiseIssue(ctx context.Context, kind, reference, lineID, detail string) error {
+	var line *string
+	if lineID != "" {
+		line = &lineID
+	}
+	if err := t.q.InsertReconciliationIssue(ctx, sqlcgen.InsertReconciliationIssueParams{
+		Kind: kind, Reference: reference, LineID: line, Detail: detail,
+	}); err != nil {
+		return fmt.Errorf("raise reconciliation issue: %w", err)
+	}
+	return nil
+}
+
 func (t *webhookTx) InsertCredit(ctx context.Context, c webhook.NewCredit) (string, bool, error) {
 	row, err := t.q.InsertSalaryCreditIfNew(ctx, sqlcgen.InsertSalaryCreditIfNewParams{
 		UserID: c.UserID, Provider: c.Provider, ProviderReference: c.ProviderRef,
