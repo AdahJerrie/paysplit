@@ -76,10 +76,14 @@ func (s *store) Save(_ context.Context, id string, a salaryacct.Account) (salary
 type vault struct {
 	enc string
 	err error
+	typ kyc.IDType // zero means a BVN
 }
 
 func (v vault) Load(context.Context, string) (kyc.IDType, string, error) {
-	return kyc.BVN, v.enc, v.err
+	if v.typ == "" {
+		return kyc.BVN, v.enc, v.err
+	}
+	return v.typ, v.enc, v.err
 }
 
 type customers struct{}
@@ -271,5 +275,16 @@ func TestGetReturnsOnlyTheCallersAccount(t *testing.T) {
 	}
 	if _, err := r.svc.Get(context.Background(), identity.Principal{}); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("anonymous got %v", err)
+	}
+}
+
+func TestAVerifiedNINIsSentAsANINNeverAsABVN(t *testing.T) {
+	r := newRig(t)
+	r.svc.Vault = vault{enc: r.svc.Vault.(vault).enc, typ: kyc.NIN}
+	if _, _, err := r.svc.Create(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	if q := r.p.got; q.NIN != bvn || q.BVN != "" {
+		t.Fatalf("a NIN must go in the NIN field only: %+v", q)
 	}
 }

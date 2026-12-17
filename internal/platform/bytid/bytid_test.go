@@ -80,7 +80,6 @@ func TestOnlyAFullNameMatchPasses(t *testing.T) {
 		{"one not reported", "verified", "true", "", kyc.CheckFailed},
 		{"uppercase status", "VERIFIED", "true", "true", kyc.CheckPassed},
 		{"not found", "not_found", "", "", kyc.CheckNotFound},
-		{"failed", "failed", "", "", kyc.CheckFailed},
 		{"unverified", "unverified", "false", "false", kyc.CheckFailed},
 		{"pending", "pending", "", "", kyc.CheckPending},
 		{"unknown status never approves", "something_new", "true", "true", kyc.CheckPending},
@@ -168,7 +167,7 @@ func TestNothingPersonalOrSecretAppearsInErrorsOrResults(t *testing.T) {
 func TestBadInputNeverReachesTheVendor(t *testing.T) {
 	c, got, _ := server(t, 200, reply("verified", "true", "true"))
 	bad := []kyc.Request{
-		{IDType: kyc.NIN, IDNumber: bvn, FirstName: "A", LastName: "B"},
+		{IDType: kyc.IDType("passport"), IDNumber: bvn, FirstName: "A", LastName: "B"},
 		{IDType: kyc.BVN, IDNumber: "", FirstName: "A", LastName: "B"},
 		{IDType: kyc.BVN, IDNumber: bvn, FirstName: " ", LastName: "B"},
 		{IDType: kyc.BVN, IDNumber: bvn, FirstName: "A", LastName: ""},
@@ -201,5 +200,42 @@ func TestNewClientNeedsAKeyAndAGoodURL(t *testing.T) {
 	}
 	if c, err := bytid.NewClient(bytid.Config{APIKey: " k\r\n"}); err != nil || c == nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStatusFailedMeansTheRegistryWasDownNotThatTheUserFailed(t *testing.T) {
+	// Bytid documents "failed" as "registry unreachable, not charged". Treating
+	// it as a rejection would turn a vendor outage into a refused user.
+	c, _, _ := server(t, 200, reply("failed", "", ""))
+	res, err := c.StartKYC(context.Background(), request())
+	if !errors.Is(err, kyc.ErrUnavailable) || res.Check != "" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestANINIsLookedUpOnTheNINEndpoint(t *testing.T) {
+	c, got, body := server(t, 200, reply("verified", "true", "true"))
+	req := request()
+	req.IDType = kyc.NIN
+	res, err := c.StartKYC(context.Background(), req)
+	if err != nil || res.Check != kyc.CheckPassed {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	var sent map[string]string
+	_ = json.Unmarshal(*body, &sent)
+	if got.URL.Path != "/v1/identity/nin" || sent["id_number"] != bvn || sent["first_name"] != "Adaeze" || len(sent) != 3 {
+		t.Fatalf("%s body %v", got.URL.Path, sent)
+	}
+}
+
+func TestAnUnknownIDTypeNeverReachesTheVendor(t *testing.T) {
+	c, got, _ := server(t, 200, reply("verified", "true", "true"))
+	req := request()
+	req.IDType = kyc.IDType("passport")
+	if _, err := c.StartKYC(context.Background(), req); !errors.Is(err, kyc.ErrInvalidInput) {
+		t.Fatalf("err = %v", err)
+	}
+	if got.URL != nil && got.URL.Path != "" {
+		t.Fatalf("the vendor was called: %s", got.URL.Path)
 	}
 }

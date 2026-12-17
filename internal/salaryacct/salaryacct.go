@@ -44,7 +44,8 @@ type ReserveRequest struct {
 	AccountName   string
 	CustomerName  string
 	CustomerEmail string
-	BVN           string
+	BVN           string // set when the verified identifier is a BVN
+	NIN           string // set when it is a NIN (Monnify takes either)
 }
 
 // Provider reserves accounts. Reserve must return the existing account when
@@ -115,11 +116,11 @@ func (s *Service) Create(ctx context.Context, p identity.Principal) (Account, bo
 		return Account{}, false, fmt.Errorf("read salary account: %w", err)
 	}
 
-	_, enc, err := s.Vault.Load(ctx, p.UserID)
+	idType, enc, err := s.Vault.Load(ctx, p.UserID)
 	if err != nil {
 		return Account{}, false, err // kyc.ErrNoIdentifier is reported as is
 	}
-	bvn, err := s.Cipher.Decrypt(enc, kyc.IdentifierContext(p.UserID))
+	idNumber, err := s.Cipher.Decrypt(enc, kyc.IdentifierContext(p.UserID))
 	if err != nil {
 		return Account{}, false, errors.New("decrypt stored identifier")
 	}
@@ -129,9 +130,13 @@ func (s *Service) Create(ctx context.Context, p identity.Principal) (Account, bo
 	}
 	name := c.FirstName + " " + c.LastName
 
-	got, err := s.Provider.Reserve(ctx, ReserveRequest{
-		Reference: p.UserID, AccountName: name, CustomerName: name, CustomerEmail: c.Email, BVN: bvn,
-	})
+	rq := ReserveRequest{Reference: p.UserID, AccountName: name, CustomerName: name, CustomerEmail: c.Email}
+	if idType == kyc.NIN {
+		rq.NIN = idNumber
+	} else {
+		rq.BVN = idNumber
+	}
+	got, err := s.Provider.Reserve(ctx, rq)
 	if err != nil {
 		return Account{}, false, err
 	}

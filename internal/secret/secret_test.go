@@ -148,3 +148,27 @@ func TestLast4AndMask(t *testing.T) {
 		}
 	}
 }
+
+func TestBlindIsStableKeyedAndSeparatedByContext(t *testing.T) {
+	c1, _ := secret.New(bytes.Repeat([]byte{1}, 32))
+	c2, _ := secret.New(bytes.Repeat([]byte{2}, 32))
+	a := c1.Blind("kyc.id-index:bvn", "22212345678")
+	if a != c1.Blind("kyc.id-index:bvn", "22212345678") || len(a) != 64 {
+		t.Fatalf("not stable: %q", a)
+	}
+	if a == c1.Blind("kyc.id-index:nin", "22212345678") {
+		t.Fatal("the context must change the fingerprint")
+	}
+	if a == c1.Blind("kyc.id-index:bvn", "22212345679") {
+		t.Fatal("a different value must differ")
+	}
+	if a == c2.Blind("kyc.id-index:bvn", "22212345678") {
+		t.Fatal("a different key must differ")
+	}
+	if strings.Contains(a, "22212345678") {
+		t.Fatal("the value must not appear in its fingerprint")
+	}
+	if c1.Blind("a", "bc") == c1.Blind("ab", "c") {
+		t.Fatal("context and value must not run together")
+	}
+}

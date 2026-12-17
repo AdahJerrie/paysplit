@@ -26,7 +26,8 @@ type reserveBody struct {
 	ContractCode         string `json:"contractCode"`
 	CustomerEmail        string `json:"customerEmail"`
 	CustomerName         string `json:"customerName"`
-	BVN                  string `json:"bvn"`
+	BVN                  string `json:"bvn,omitempty"`
+	NIN                  string `json:"nin,omitempty"`
 	GetAllAvailableBanks bool   `json:"getAllAvailableBanks"`
 }
 
@@ -61,7 +62,7 @@ func (c *Client) Reserve(ctx context.Context, req salaryacct.ReserveRequest) (sa
 	status, env, err := c.call(ctx, http.MethodPost, reservedPath, reserveBody{
 		AccountReference: req.Reference, AccountName: req.AccountName, CurrencyCode: "NGN",
 		ContractCode: c.contract, CustomerEmail: req.CustomerEmail, CustomerName: req.CustomerName,
-		BVN: req.BVN, GetAllAvailableBanks: true,
+		BVN: req.BVN, NIN: req.NIN, GetAllAvailableBanks: true,
 	})
 	if err == nil && status/100 == 2 && env.RequestSuccessful {
 		if a, perr := parseReserved(env); perr == nil {

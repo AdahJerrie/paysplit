@@ -1,6 +1,6 @@
-// Package bytid adapts Bytid's BVN lookup to kyc.Provider. Only the identity
-// step is supported: the lookup answers at once, and liveness is handled
-// separately (see ADR-020).
+// Package bytid adapts Bytid's BVN and NIN lookups to kyc.Provider. Only the
+// identity step is supported: the lookup answers at once, and liveness is
+// handled separately (see ADR-020).
 package bytid
 
 import (
@@ -70,15 +70,21 @@ type lookupResponse struct {
 	} `json:"data"`
 }
 
-// StartKYC looks the BVN up and checks the registered names against it.
+// lookupPath is the Bytid endpoint for each ID type; both take the same body
+// and answer in the same shape.
+var lookupPath = map[kyc.IDType]string{kyc.BVN: "/identity/bvn", kyc.NIN: "/identity/nin"}
+
+// StartKYC looks the BVN or NIN up and checks the registered names against it.
 //
 // Fail-closed rules: only "verified" with BOTH names matching passes (a null
 // or false match fails); an unknown status is pending, which never approves;
-// vendor trouble of any kind (outage, bad key, quota, unreadable reply) is
-// ErrUnavailable, which never rejects the user either. Errors and results
+// vendor trouble of any kind (outage, bad key, quota, unreadable reply, and
+// Bytid's own status "failed", which its docs define as "the registry was
+// unreachable") is ErrUnavailable, which never rejects the user either. Errors and results
 // never contain the number, the names or the reply body.
 func (c *Client) StartKYC(ctx context.Context, req kyc.Request) (kyc.Result, error) {
-	if req.IDType != kyc.BVN || req.IDNumber == "" || strings.TrimSpace(req.FirstName) == "" || strings.TrimSpace(req.LastName) == "" {
+	path, known := lookupPath[req.IDType]
+	if !known || req.IDNumber == "" || strings.TrimSpace(req.FirstName) == "" || strings.TrimSpace(req.LastName) == "" {
 		return kyc.Result{}, kyc.ErrInvalidInput
 	}
 	body, err := json.Marshal(map[string]string{
@@ -87,7 +93,7 @@ func (c *Client) StartKYC(ctx context.Context, req kyc.Request) (kyc.Result, err
 	if err != nil {
 		return kyc.Result{}, err
 	}
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/identity/bvn", bytes.NewReader(body))
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return kyc.Result{}, kyc.ErrUnavailable
 	}
@@ -119,6 +125,9 @@ func (c *Client) StartKYC(ctx context.Context, req kyc.Request) (kyc.Result, err
 	if err := json.Unmarshal(raw, &r); err != nil || !r.Success {
 		return kyc.Result{}, kyc.ErrUnavailable
 	}
+	if strings.ToLower(strings.TrimSpace(r.Data.Status)) == "failed" {
+		return kyc.Result{}, kyc.ErrUnavailable
+	}
 	ref := r.Data.Reference
 	if ref == "" {
 		ref = r.Data.ID
@@ -136,7 +145,7 @@ func checkFor(r lookupResponse) kyc.Check {
 		return kyc.CheckFailed
 	case "not_found":
 		return kyc.CheckNotFound
-	case "failed", "unverified", "not_verified", "mismatch", "rejected", "invalid":
+	case "unverified", "not_verified", "mismatch", "rejected", "invalid":
 		return kyc.CheckFailed
 	default: // "pending", "processing", and anything unknown: never approves
 		return kyc.CheckPending

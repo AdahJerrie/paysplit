@@ -199,3 +199,23 @@ func TestReserveNeedsAContractCodeAndTheBasicFields(t *testing.T) {
 		}
 	}
 }
+
+func TestReserveSendsANINInsteadOfABVNWhenThatIsWhatWasVerified(t *testing.T) {
+	f := &reserveFake{post: func([]byte) (int, string) { return 200, ok(twoBanks) }}
+	c := reserveSetup(t, f, "C")
+	q := rq()
+	q.BVN, q.NIN = "", "12345678901"
+	if _, err := c.Reserve(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(f.posted, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["nin"] != "12345678901" {
+		t.Errorf("nin = %v", got["nin"])
+	}
+	if _, has := got["bvn"]; has {
+		t.Errorf("an empty bvn must not be sent: %v", got["bvn"])
+	}
+}
