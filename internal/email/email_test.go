@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"paysplit/internal/email"
+	"paysplit/internal/secret"
 	"paysplit/internal/worker"
 )
 
@@ -41,6 +42,8 @@ func TestRender(t *testing.T) {
 			"A transfer failed", []string{"₦1.00"}, nil},
 		{"insufficient funds", `{"template":"insufficient_funds","user_id":"u","data":{"requested_kobo":200000,"available_kobo":150000}}`,
 			"A split was skipped", []string{"₦2000.00", "₦1500.00"}, nil},
+		{"limit skip", `{"template":"insufficient_funds","user_id":"u","data":{"requested_kobo":200000,"available_kobo":150000,"reason":"transfer_limit"}}`,
+			"A transfer was skipped: limit reached", []string{"₦2000.00", "₦1500.00", "transfer limit"}, nil},
 		{"unknown template", `{"template":"nope","user_id":"u"}`, "", nil, email.ErrUnknownTemplate},
 		{"verify without token", `{"template":"verify_email","user_id":"u","data":{"expires_in_minutes":5}}`, "", nil, email.ErrBadJob},
 		{"verify without expiry", `{"template":"verify_email","user_id":"u","data":{"token":"t"}}`, "", nil, email.ErrBadJob},
@@ -166,5 +169,47 @@ func TestHandleSortsFailuresIntoRetryAndGiveUp(t *testing.T) {
 				t.Fatalf("error text leaks: %v", err)
 			}
 		})
+	}
+}
+
+func sealedJob(t *testing.T, c *secret.Cipher, id string) string {
+	t.Helper()
+	sealed, err := c.Encrypt(secretToken, secret.EmailTokenContext(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"template":"verify_email","user_id":"u1","data":{"token_sealed":"` + sealed + `","token_id":"` + id + `","expires_in_minutes":60}}`
+}
+
+func TestHandleUnsealsTheTokenInMemoryOnly(t *testing.T) {
+	c, _ := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	s := &sender{}
+	h := &email.Handler{Users: users{r: email.Recipient{Email: "ada@example.com", FirstName: "Ada"}}, Sender: s, BaseURL: "https://app.example.com", Opener: c}
+	if err := h.Handle(context.Background(), msg(sealedJob(t, c, "tok-1"))); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sent) != 1 || !strings.Contains(s.sent[0].Text, "https://app.example.com/verify-email?token="+secretToken) {
+		t.Fatalf("sent %+v", s.sent)
+	}
+}
+
+func TestSealedTokenThatCannotBeOpenedIsAPermanentFailureWithoutLeaks(t *testing.T) {
+	c, _ := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	other, _ := secret.New([]byte("fedcba9876543210fedcba9876543210"))
+	cases := map[string]*email.Handler{
+		"no opener": {Users: users{r: email.Recipient{Email: "ada@example.com"}}, Sender: &sender{}, BaseURL: "https://app.example.com"},
+		"wrong key": {Users: users{r: email.Recipient{Email: "ada@example.com"}}, Sender: &sender{}, BaseURL: "https://app.example.com", Opener: other},
+	}
+	for name, h := range cases {
+		err := h.Handle(context.Background(), msg(sealedJob(t, c, "tok-1")))
+		if !errors.Is(err, worker.ErrPermanent) || strings.Contains(err.Error(), secretToken) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	// A sealed token moved to another token id does not open either.
+	h := &email.Handler{Users: users{r: email.Recipient{Email: "ada@example.com"}}, Sender: &sender{}, BaseURL: "https://app.example.com", Opener: c}
+	moved := strings.Replace(sealedJob(t, c, "tok-1"), `"token_id":"tok-1"`, `"token_id":"tok-2"`, 1)
+	if err := h.Handle(context.Background(), msg(moved)); !errors.Is(err, worker.ErrPermanent) {
+		t.Fatalf("moved token: err = %v", err)
 	}
 }

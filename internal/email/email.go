@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"paysplit/internal/secret"
 	"paysplit/internal/worker"
 )
 
@@ -68,11 +69,19 @@ func ParseJob(payload []byte) (Job, error) {
 	return j, nil
 }
 
+// Opener decrypts a sealed value. *secret.Cipher implements it.
+type Opener interface {
+	Decrypt(value, context string) (string, error)
+}
+
 // Handler is the worker handler for the email.send topic.
 type Handler struct {
 	Users   Users
 	Sender  Sender
 	BaseURL string // the web app's address, for links in emails
+	// Opener unseals one-time tokens that identity queued encrypted. Without it
+	// a job that carries a sealed token cannot be sent.
+	Opener Opener
 }
 
 // Handle renders and sends one job. Errors never carry the address, the token
@@ -80,6 +89,9 @@ type Handler struct {
 func (h *Handler) Handle(ctx context.Context, m worker.Message) error {
 	job, err := ParseJob(m.Payload)
 	if err != nil {
+		return fmt.Errorf("%w: %v", worker.ErrPermanent, err)
+	}
+	if err := h.unseal(&job); err != nil {
 		return fmt.Errorf("%w: %v", worker.ErrPermanent, err)
 	}
 	rcpt, err := h.Users.Recipient(ctx, job.UserID)
@@ -102,6 +114,25 @@ func (h *Handler) Handle(ctx context.Context, m worker.Message) error {
 	default:
 		return fmt.Errorf("send: %w", err)
 	}
+}
+
+// unseal turns a sealed token back into the raw one, in memory only. The error
+// text never contains the token.
+func (h *Handler) unseal(job *Job) error {
+	sealed, ok := job.Data["token_sealed"].(string)
+	if !ok {
+		return nil // no sealed token: nothing to do (other templates)
+	}
+	id, _ := job.Data["token_id"].(string)
+	if h.Opener == nil || id == "" {
+		return ErrBadJob
+	}
+	raw, err := h.Opener.Decrypt(sealed, secret.EmailTokenContext(id))
+	if err != nil {
+		return ErrBadJob
+	}
+	job.Data["token"] = raw
+	return nil
 }
 
 // oneLine keeps a user-supplied value from adding lines to an email.
