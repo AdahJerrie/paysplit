@@ -20,13 +20,14 @@ type kycFake struct {
 	err      error
 	gotUser  string
 	gotBVN   string
+	gotType  kyc.IDType
 	submits  int
 	approves int
 }
 
-func (f *kycFake) SubmitIdentity(_ context.Context, userID, bvn string) (kyc.Submission, error) {
+func (f *kycFake) SubmitIdentity(_ context.Context, userID string, t kyc.IDType, number string) (kyc.Submission, error) {
 	f.submits++
-	f.gotUser, f.gotBVN = userID, bvn
+	f.gotUser, f.gotBVN, f.gotType = userID, number, t
 	return f.sub, f.err
 }
 func (f *kycFake) Profile(_ context.Context, userID string) (kyc.Profile, error) {
@@ -113,6 +114,7 @@ func TestKYCErrorsMapToStatuses(t *testing.T) {
 		{"vendor down", kyc.ErrUnavailable, 503, "verification_unavailable"},
 		{"too many", kyc.ErrRateLimited, 429, "rate_limited"},
 		{"already verified", kyc.ErrAlreadyVerified, 409, "conflict"},
+		{"number held by another account", kyc.ErrIdentifierInUse, 422, "validation"},
 		{"internal", errors.New("pq: password authentication failed for user paysplit"), 500, "internal"},
 	}
 	for _, tc := range tests {
@@ -165,5 +167,33 @@ func TestKYCRoutesExistOnlyWhenWired(t *testing.T) {
 		if rec.Code != 404 {
 			t.Errorf("%s = %d without KYC wired", p, rec.Code)
 		}
+	}
+}
+
+func TestIdentityAcceptsABVNOrANINButNotBothOrNeither(t *testing.T) {
+	r, k := kycRig(false, true)
+	if rec := r.call("POST", "/kyc/identity", `{"nin":"`+sampleBVN+`"}`, true); rec.Code != 200 || k.gotType != kyc.NIN || k.gotBVN != sampleBVN {
+		t.Fatalf("nin: %d %s type %q", rec.Code, rec.Body, k.gotType)
+	}
+	if rec := r.call("POST", "/kyc/identity", `{"bvn":"`+sampleBVN+`"}`, true); rec.Code != 200 || k.gotType != kyc.BVN {
+		t.Fatalf("bvn: %d %s type %q", rec.Code, rec.Body, k.gotType)
+	}
+	k.submits = 0
+	for _, body := range []string{`{}`, `{"bvn":"","nin":""}`, `{"bvn":"` + sampleBVN + `","nin":"` + sampleBVN + `"}`} {
+		if rec := r.call("POST", "/kyc/identity", body, true); rec.Code != 422 {
+			t.Errorf("%s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if k.submits != 0 {
+		t.Fatal("an ambiguous request reached the service")
+	}
+}
+
+func TestADuplicateNumberAnswerNamesNoOneAndEchoesNothing(t *testing.T) {
+	r, k := kycRig(false, true)
+	k.err = kyc.ErrIdentifierInUse
+	rec := r.call("POST", "/kyc/identity", `{"nin":"`+sampleBVN+`"}`, true)
+	if rec.Code != 422 || strings.Contains(rec.Body.String(), sampleBVN) || strings.Contains(rec.Body.String(), "u-") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }

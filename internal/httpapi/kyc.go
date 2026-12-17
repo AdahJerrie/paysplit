@@ -11,7 +11,7 @@ import (
 
 // KYC is what the verification endpoints need from kyc.Flow.
 type KYC interface {
-	SubmitIdentity(ctx context.Context, userID, bvn string) (kyc.Submission, error)
+	SubmitIdentity(ctx context.Context, userID string, idType kyc.IDType, number string) (kyc.Submission, error)
 	Profile(ctx context.Context, userID string) (kyc.Profile, error)
 	SandboxApproveLiveness(ctx context.Context, userID string) (kyc.Status, error)
 }
@@ -42,7 +42,7 @@ func (h *handlers) kycStatus(w http.ResponseWriter, r *http.Request, p identity.
 		LivenessCheck: string(pr.Liveness), NextStep: access.NextStep(pr.Status)})
 }
 
-// kycIdentity checks a BVN. A failed or not-found check is an answer, not an
+// kycIdentity checks a BVN or a NIN (exactly one of the two). A failed or not-found check is an answer, not an
 // error (200 with the status); only trouble on our side or the vendor's is.
 func (h *handlers) kycIdentity(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !p.EmailVerified {
@@ -51,12 +51,21 @@ func (h *handlers) kycIdentity(w http.ResponseWriter, r *http.Request, p identit
 	}
 	var in struct {
 		BVN string `json:"bvn"`
+		NIN string `json:"nin"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	sub, err := h.KYC.SubmitIdentity(r.Context(), p.UserID, in.BVN)
+	idType, number := kyc.BVN, in.BVN
+	if in.NIN != "" {
+		idType, number = kyc.NIN, in.NIN
+	}
+	if (in.BVN != "") == (in.NIN != "") {
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "validation", Fields: map[string]string{"bvn": "send exactly one of bvn or nin"}})
+		return
+	}
+	sub, err := h.KYC.SubmitIdentity(r.Context(), p.UserID, idType, number)
 	if err != nil {
 		h.fail(w, r, err)
 		return
