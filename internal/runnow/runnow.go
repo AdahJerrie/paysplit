@@ -27,6 +27,16 @@ var (
 	// ErrNoRules means the user has no active rules. Nothing is recorded, so
 	// the credit's one execution is not used up.
 	ErrNoRules = errors.New("no active split rules")
+	// ErrBalanceChanged means the salary balance is no longer the amount the
+	// user reviewed. Nothing was recorded.
+	ErrBalanceChanged = errors.New("salary balance changed since it was reviewed")
+)
+
+// SourceCredit and SourceBalance say what a preview or an outcome splits: one
+// waiting credit, or the salary balance left in the account.
+const (
+	SourceCredit  = "credit"
+	SourceBalance = "balance"
 )
 
 // Credit is a settled credit with no execution yet.
@@ -51,6 +61,10 @@ type Rules interface {
 
 type Splitter interface {
 	Execute(ctx context.Context, creditID string, rules []allocation.Rule, t split.Trigger) (split.Result, error)
+	// SalaryFunds is the salary account balance and how many credits wait.
+	SalaryFunds(ctx context.Context, userID string) (money.Kobo, int, error)
+	// ExecuteBalance splits the salary balance if it is still expected.
+	ExecuteBalance(ctx context.Context, userID string, expected money.Kobo, rules []allocation.Rule) (split.Result, error)
 }
 
 // Line is one rule's planned outcome.
@@ -66,6 +80,9 @@ type Line struct {
 
 // Preview is what confirming would do. Nothing is recorded.
 type Preview struct {
+	// Source is SourceCredit or SourceBalance. For a balance run CreditID is
+	// empty and Amount is the salary balance to be split.
+	Source    string
 	CreditID  string
 	Amount    money.Kobo
 	SettledAt time.Time
@@ -77,6 +94,7 @@ type Preview struct {
 
 // Outcome is what confirming recorded.
 type Outcome struct {
+	Source      string
 	CreditID    string
 	ExecutionID string
 	Status      string
@@ -125,6 +143,18 @@ func (s *Service) Preview(ctx context.Context, p identity.Principal) (Preview, e
 		return Preview{}, err
 	}
 	c, err := s.oldest(ctx, p, "")
+	source := SourceCredit
+	if errors.Is(err, ErrNothingToSplit) {
+		// No credit is waiting: offer what is left in the salary account.
+		bal, unsplit, ferr := s.Splitter.SalaryFunds(ctx, p.UserID)
+		if ferr != nil {
+			return Preview{}, ferr
+		}
+		if unsplit > 0 || bal <= 0 {
+			return Preview{}, ErrNothingToSplit
+		}
+		c, err, source = Credit{Amount: bal}, nil, SourceBalance
+	}
 	if err != nil {
 		return Preview{}, err
 	}
@@ -139,7 +169,7 @@ func (s *Service) Preview(ctx context.Context, p identity.Principal) (Preview, e
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{CreditID: c.ID, Amount: c.Amount, SettledAt: c.SettledAt, Lines: planLines(res),
+	return Preview{Source: source, CreditID: c.ID, Amount: c.Amount, SettledAt: c.SettledAt, Lines: planLines(res),
 		Allocated: res.Allocated, Remainder: res.Remainder, Status: string(res.Status)}, nil
 }
 
@@ -170,11 +200,48 @@ func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID st
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{CreditID: c.ID, ExecutionID: res.ExecutionID, Status: string(res.Status), Remainder: res.Remainder}
+	out := Outcome{Source: SourceCredit, CreditID: c.ID, ExecutionID: res.ExecutionID, Status: string(res.Status), Remainder: res.Remainder}
 	for _, l := range res.Lines {
 		out.Lines = append(out.Lines, Line{Requested: l.Requested, Available: l.Available, Status: string(l.Status)})
 	}
 	if err := s.Audit.Record(ctx, p.UserID, audit.RunNowConfirmed, audit.Meta{"execution": res.ExecutionID}); err != nil && s.AuditFailed != nil {
+		s.AuditFailed(audit.RunNowConfirmed, err)
+	}
+	return out, nil
+}
+
+// ConfirmBalance splits the money in the salary account, but only if it is
+// still the amount the user reviewed in the preview. If it is not (another run,
+// a new salary, a transfer coming back) nothing is recorded and the user is
+// asked to review again.
+func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (Outcome, error) {
+	if err := s.Gate.RequireDisbursement(ctx, p, access.RunNow); err != nil {
+		return Outcome{}, err
+	}
+	if expected <= 0 {
+		return Outcome{}, ErrNothingToSplit
+	}
+	rules, err := s.Rules.ActiveRules(ctx, p.UserID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if len(rules) == 0 {
+		return Outcome{}, ErrNoRules
+	}
+	res, err := s.Splitter.ExecuteBalance(ctx, p.UserID, expected, rules)
+	switch {
+	case errors.Is(err, split.ErrBalanceChanged):
+		return Outcome{}, ErrBalanceChanged
+	case errors.Is(err, split.ErrNoBalance), errors.Is(err, split.ErrUnsplitCreditsFirst):
+		return Outcome{}, ErrNothingToSplit
+	case err != nil:
+		return Outcome{}, err
+	}
+	out := Outcome{Source: SourceBalance, ExecutionID: res.ExecutionID, Status: string(res.Status), Remainder: res.Remainder}
+	for _, l := range res.Lines {
+		out.Lines = append(out.Lines, Line{Requested: l.Requested, Available: l.Available, Status: string(l.Status)})
+	}
+	if err := s.Audit.Record(ctx, p.UserID, audit.RunNowConfirmed, audit.Meta{"execution": res.ExecutionID, "source": SourceBalance}); err != nil && s.AuditFailed != nil {
 		s.AuditFailed(audit.RunNowConfirmed, err)
 	}
 	return out, nil

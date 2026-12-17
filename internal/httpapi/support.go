@@ -112,6 +112,8 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 400, errorBody{Error: "invalid_token", Message: "this link is invalid or has expired"})
 	case errors.Is(err, kyc.ErrInvalidInput):
 		writeJSON(w, 422, errorBody{Error: "validation", Fields: map[string]string{"bvn": "must be an 11-digit number"}})
+	case errors.Is(err, kyc.ErrIdentifierInUse):
+		writeJSON(w, 422, errorBody{Error: "validation", Fields: map[string]string{"id_number": "this number cannot be used for verification"}})
 	case errors.Is(err, kyc.ErrUnavailable):
 		w.Header().Set("Retry-After", "60")
 		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
@@ -127,6 +129,12 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 404, errorBody{Error: "not_found"})
 	case errors.Is(err, runnow.ErrNothingToSplit):
 		writeJSON(w, 404, errorBody{Error: "not_found", Message: "no salary credit is waiting to be split"})
+	case errors.Is(err, catalog.ErrNameEnquiryUnavailable):
+		h.Log.Warn("name enquiry unavailable", "error", err.Error())
+		w.Header().Set("Retry-After", "30")
+		writeJSON(w, 503, errorBody{Error: "name_enquiry_unavailable", Message: "we could not check that account name right now, nothing was saved, try again shortly"})
+	case errors.Is(err, runnow.ErrBalanceChanged):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your salary balance changed since you reviewed it, review it again"})
 	case errors.Is(err, runnow.ErrNoRules):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "you have no active split rules, activate a rule first"})
 	case errors.Is(err, salaryacct.ErrNotFound):

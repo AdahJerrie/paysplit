@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"paysplit/internal/identity"
+	"paysplit/internal/money"
 	"paysplit/internal/runnow"
 )
 
@@ -13,6 +14,7 @@ import (
 type RunNow interface {
 	Preview(ctx context.Context, p identity.Principal) (runnow.Preview, error)
 	Confirm(ctx context.Context, p identity.Principal, creditID string) (runnow.Outcome, error)
+	ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (runnow.Outcome, error)
 }
 
 func (h *handlers) runNowRoutes(mux *http.ServeMux) {
@@ -45,7 +47,7 @@ func (h *handlers) runNowPreview(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"credit_id": pv.CreditID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
+		"source": pv.Source, "credit_id": pv.CreditID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
 		"lines": runNowLines(pv.Lines), "allocated_kobo": int64(pv.Allocated), "remainder_kobo": int64(pv.Remainder), "status": pv.Status,
 	})
 }
@@ -53,18 +55,30 @@ func (h *handlers) runNowPreview(w http.ResponseWriter, r *http.Request, p ident
 func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	var in struct {
 		CreditID string `json:"credit_id"`
+		// Source "balance" splits the salary balance; AmountKobo must be the
+		// amount shown in the preview.
+		Source     string `json:"source"`
+		AmountKobo int64  `json:"amount_kobo"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	o, err := h.RunNow.Confirm(r.Context(), p, in.CreditID)
+	var (
+		o   runnow.Outcome
+		err error
+	)
+	if in.Source == runnow.SourceBalance {
+		o, err = h.RunNow.ConfirmBalance(r.Context(), p, money.Kobo(in.AmountKobo))
+	} else {
+		o, err = h.RunNow.Confirm(r.Context(), p, in.CreditID)
+	}
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"credit_id": o.CreditID, "execution_id": o.ExecutionID, "status": o.Status, "source": "manual",
+		"credit_id": o.CreditID, "execution_id": o.ExecutionID, "status": o.Status, "source": "manual", "funds": o.Source,
 		"remainder_kobo": int64(o.Remainder), "lines": runNowLines(o.Lines),
 	})
 }
