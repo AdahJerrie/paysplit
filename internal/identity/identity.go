@@ -100,6 +100,13 @@ type OutboxMessage struct {
 	Payload []byte
 }
 
+// Sealer encrypts a value under a context. *secret.Cipher implements it. The
+// raw one-time token is sealed before it is queued, so the outbox (which is
+// append-only and never deleted) never holds a usable token.
+type Sealer interface {
+	Encrypt(plaintext, context string) (string, error)
+}
+
 // EmailJob is the payload of an email.send message; same shape as split.EmailJob.
 type EmailJob struct {
 	Template string         `json:"template"`

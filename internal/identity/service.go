@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"paysplit/internal/secret"
 )
 
 // Config holds lifetimes. Zero values are replaced by the defaults.
@@ -44,7 +46,10 @@ type Service struct {
 	Store   Store
 	Hasher  Hasher
 	Limiter Limiter
-	Config  Config
+	// Sealer protects raw verify/reset tokens in the outbox. Required: without
+	// it no token email can be queued.
+	Sealer Sealer
+	Config Config
 	// Rand is the source of tokens; crypto/rand when nil.
 	Rand io.Reader
 
@@ -336,12 +341,19 @@ func (s *Service) issueAndMail(ctx context.Context, tx Tx, userID, purpose, temp
 	if err != nil {
 		return err
 	}
+	if s.Sealer == nil {
+		return errors.New("identity: no Sealer configured; refusing to queue a raw token")
+	}
 	id, err := tx.IssueToken(ctx, userID, purpose, hash, ttl)
 	if err != nil {
 		return err
 	}
+	sealed, err := s.Sealer.Encrypt(raw, secret.EmailTokenContext(id))
+	if err != nil {
+		return fmt.Errorf("seal token: %w", err)
+	}
 	job, err := json.Marshal(EmailJob{Template: template, UserID: userID, Data: map[string]any{
-		"token": raw, "expires_in_minutes": int(ttl / time.Minute),
+		"token_sealed": sealed, "token_id": id, "expires_in_minutes": int(ttl / time.Minute),
 	}})
 	if err != nil {
 		return err

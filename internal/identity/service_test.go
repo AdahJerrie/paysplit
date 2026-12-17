@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"paysplit/internal/identity"
+	"paysplit/internal/secret"
 	"paysplit/internal/testutil/idstore"
 )
 
@@ -34,11 +35,20 @@ type rig struct {
 	ctx context.Context
 }
 
+// testCipher seals tokens in the tests; the key is fixed and worthless.
+var testCipher = func() *secret.Cipher {
+	c, err := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 func newRig(t *testing.T) *rig {
 	st := idstore.New()
 	h := &fakeHasher{}
 	return &rig{t: t, st: st, h: h, ctx: context.Background(), svc: &identity.Service{
-		Store: st, Hasher: h, Limiter: idstore.NewLimiter(st),
+		Store: st, Hasher: h, Limiter: idstore.NewLimiter(st), Sealer: testCipher,
 	}}
 }
 
@@ -60,7 +70,14 @@ func (r *rig) lastToken(template string) string {
 			r.t.Fatal(err)
 		}
 		if job.Template == template {
-			return job.Data["token"].(string)
+			if _, raw := job.Data["token"]; raw {
+				r.t.Fatal("outbox payload carries a raw token")
+			}
+			raw, err := testCipher.Decrypt(job.Data["token_sealed"].(string), secret.EmailTokenContext(job.Data["token_id"].(string)))
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			return raw
 		}
 	}
 	r.t.Fatalf("no %s email queued", template)
@@ -473,5 +490,28 @@ func TestSessionTokensAreRandomAndOnlyHashedValuesAreStoredAway(t *testing.T) {
 	}
 	if got := r.st.ActiveSessions(a.UserID); got != 2 {
 		t.Fatalf("%d sessions", got)
+	}
+}
+
+// The outbox is append-only and never deleted, so a raw token written there
+// would stay readable forever. Only the sealed form may be stored.
+func TestTokenEmailsNeverStoreTheRawToken(t *testing.T) {
+	r := newRig(t)
+	if err := r.register("ada@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	raw := r.lastToken(identity.TemplateVerifyEmail)
+	for _, m := range r.st.Outbox() {
+		if strings.Contains(string(m.Payload), raw) {
+			t.Fatalf("raw token found in outbox payload %s", m.Key)
+		}
+	}
+}
+
+func TestNoSealerMeansNoTokenEmail(t *testing.T) {
+	r := newRig(t)
+	r.svc.Sealer = nil
+	if err := r.register("ada@example.com"); err == nil {
+		t.Fatal("registration queued a token email without a Sealer")
 	}
 }
