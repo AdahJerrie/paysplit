@@ -69,6 +69,11 @@ func Render(j Job, r Recipient, baseURL string) (subject, text string, err error
 		if err != nil {
 			return "", "", err
 		}
+		if j.Data["reason"] == "transfer_limit" {
+			return "A transfer was skipped: limit reached", body(
+				"One of your rules would have sent "+want+", but your transfer limit only leaves room for "+have+", so it was skipped.",
+				"The money stays in your salary account. Your other rules ran as usual."), nil
+		}
 		return "A split was skipped", body(
 			"One of your rules needed "+want+" but only "+have+" was left, so it was skipped.",
 			"Your other rules ran as usual."), nil

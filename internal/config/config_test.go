@@ -159,3 +159,52 @@ func TestSandboxApproveIsRefusedAgainstAnythingButASandbox(t *testing.T) {
 		t.Fatalf("off against production: %+v %v", c, err)
 	}
 }
+
+func TestTransferLimitsDefaultAndAreChecked(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.MaxTransferKobo != 100_000_000 || c.MaxDailyTransferKobo != 500_000_000 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{"MAX_TRANSFER_KOBO": " 5000000\r", "MAX_DAILY_TRANSFER_KOBO": "0"}))
+	if err != nil || c.MaxTransferKobo != 5_000_000 || c.MaxDailyTransferKobo != 0 {
+		t.Fatalf("a limit set to 0 is off: %+v %v", c, err)
+	}
+	for name, over := range map[string]map[string]string{
+		"not a number":             {"MAX_TRANSFER_KOBO": "a lot"},
+		"negative":                 {"MAX_DAILY_TRANSFER_KOBO": "-5"},
+		"decimal":                  {"MAX_TRANSFER_KOBO": "1000.50"},
+		"daily below per-transfer": {"MAX_TRANSFER_KOBO": "900", "MAX_DAILY_TRANSFER_KOBO": "100"},
+	} {
+		_, err := config.Load(env(over))
+		if err == nil || !strings.Contains(err.Error(), "TRANSFER_KOBO") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestLoadEdgeSettings(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.RateLimitPerMin != 120 || c.AuthRateLimitPerMin != 10 || c.TrustedProxyHops != 0 || len(c.AllowedOrigins) != 0 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{
+		"ALLOWED_ORIGINS": " https://App.example.com , http://localhost:5173 ", "RATE_LIMIT_PER_MIN": "0", "AUTH_RATE_LIMIT_PER_MIN": "5", "TRUST_PROXY_HOPS": "2",
+	}))
+	if err != nil || len(c.AllowedOrigins) != 2 || c.AllowedOrigins[0] != "https://app.example.com" || c.AllowedOrigins[1] != "http://localhost:5173" ||
+		c.RateLimitPerMin != 0 || c.AuthRateLimitPerMin != 5 || c.TrustedProxyHops != 2 {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	for name, val := range map[string]string{
+		"ALLOWED_ORIGINS": "*", "RATE_LIMIT_PER_MIN": "-1", "AUTH_RATE_LIMIT_PER_MIN": "ten", "TRUST_PROXY_HOPS": "9",
+	} {
+		_, err := config.Load(env(map[string]string{name: val}))
+		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "ten") {
+			t.Fatalf("%s=%q: %v", name, val, err)
+		}
+	}
+	for _, bad := range []string{"https://app.example.com/", "https://app.example.com/path", "app.example.com", "https://*.example.com", "ftp://x.example.com"} {
+		if _, err := config.Load(env(map[string]string{"ALLOWED_ORIGINS": bad})); err == nil {
+			t.Fatalf("%q should be refused", bad)
+		}
+	}
+}

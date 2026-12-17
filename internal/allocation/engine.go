@@ -28,8 +28,8 @@ const (
 type LineStatus string
 
 const (
-	LineAllocated                  LineStatus = "allocated"
-	LineSkippedInsufficientFunds   LineStatus = "skipped_insufficient_funds"
+	LineAllocated                LineStatus = "allocated"
+	LineSkippedInsufficientFunds LineStatus = "skipped_insufficient_funds"
 )
 
 type ExecutionStatus string
@@ -60,22 +60,67 @@ type Rule struct {
 	CreatedAt        time.Time
 }
 
+// SkipReason says why a line was skipped. It is for the message the user
+// gets; the stored status is the same either way.
+type SkipReason string
+
+const (
+	ReasonInsufficientFunds SkipReason = "insufficient_funds"
+	// ReasonTransferLimit means the funds were there but sending them would
+	// pass the user's per-transfer or 24-hour limit.
+	ReasonTransferLimit SkipReason = "transfer_limit"
+)
+
+// Limits caps what one user may send to beneficiaries. Wallet allocations stay
+// inside PaySplit and are never limited. A zero cap means no cap.
+type Limits struct {
+	PerTransfer money.Kobo // most one beneficiary line may send
+	Daily       money.Kobo // most beneficiary lines may send in 24 hours
+	SentToday   money.Kobo // already sent or in flight in the last 24 hours
+}
+
+func (l Limits) active() bool { return l.PerTransfer > 0 || l.Daily > 0 }
+
+// headroom is the most one more beneficiary line may send, given what this
+// run has already allocated to beneficiaries. ok is false when there is no cap.
+func (l Limits) headroom(allocatedNow money.Kobo) (room money.Kobo, ok bool) {
+	if !l.active() {
+		return 0, false
+	}
+	room = money.Kobo(1<<62 - 1)
+	if l.PerTransfer > 0 {
+		room = l.PerTransfer
+	}
+	if l.Daily > 0 {
+		left := l.Daily - l.SentToday - allocatedNow
+		if left < 0 {
+			left = 0
+		}
+		if left < room {
+			room = left
+		}
+	}
+	return room, true
+}
+
 // Line is the outcome of one rule against the funds still unallocated.
+// For a line skipped by a limit, Available is the room the limit left.
 type Line struct {
-	Rule             Rule
-	Requested        money.Kobo
-	Allocated        money.Kobo
-	Available        money.Kobo
-	Status           LineStatus
+	Rule      Rule
+	Requested money.Kobo
+	Allocated money.Kobo
+	Available money.Kobo
+	Status    LineStatus
+	Reason    SkipReason // set only on skipped lines
 }
 
 // Result is the whole pay cycle. Remainder stays in the salary account.
 type Result struct {
-	Lines          []Line
-	Allocated      money.Kobo
-	Remainder      money.Kobo
-	Status         ExecutionStatus
-	WalletTotal    money.Kobo
+	Lines            []Line
+	Allocated        money.Kobo
+	Remainder        money.Kobo
+	Status           ExecutionStatus
+	WalletTotal      money.Kobo
 	BeneficiaryTotal money.Kobo
 }
 
@@ -83,6 +128,17 @@ type Result struct {
 // paid, when the full requested amount is no longer available. Percentages are
 // computed from the original salary, then checked against what remains.
 func Execute(salary money.Kobo, rules []Rule) (Result, error) {
+	return ExecuteWithLimits(salary, rules, Limits{})
+}
+
+// ExecuteWithLimits is Execute with transfer limits applied to beneficiary
+// rules. A beneficiary line that would pass a limit is skipped whole, like a
+// shortfall, and the rules after it still run. Funds being short is decided
+// first: a line that is both short and over the limit is reported as short.
+func ExecuteWithLimits(salary money.Kobo, rules []Rule, lim Limits) (Result, error) {
+	if lim.PerTransfer < 0 || lim.Daily < 0 || lim.SentToday < 0 {
+		return Result{}, ErrBadRule
+	}
 	if salary < 0 {
 		return Result{}, ErrNegativeSalary
 	}
@@ -104,9 +160,16 @@ func Execute(salary money.Kobo, rules []Rule) (Result, error) {
 		}
 		line := Line{Rule: rule, Requested: requested, Available: remaining}
 		if requested <= 0 || remaining < requested {
-			line.Status = LineSkippedInsufficientFunds
+			line.Status, line.Reason = LineSkippedInsufficientFunds, ReasonInsufficientFunds
 			out.Lines = append(out.Lines, line)
 			continue
+		}
+		if rule.DestinationType == DestinationBeneficiary {
+			if room, capped := lim.headroom(out.BeneficiaryTotal); capped && requested > room {
+				line.Status, line.Reason, line.Available = LineSkippedInsufficientFunds, ReasonTransferLimit, room
+				out.Lines = append(out.Lines, line)
+				continue
+			}
 		}
 		line.Status = LineAllocated
 		line.Allocated = requested

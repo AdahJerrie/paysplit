@@ -38,6 +38,21 @@ type Config struct {
 	BytidAPIKey       string
 	KYCSandboxApprove bool
 
+	// Verified-tier transfer limits, in kobo: the most one beneficiary transfer
+	// may send, and the most one user's beneficiary transfers may send in 24
+	// hours. 0 turns a limit off. Defaults: ₦1,000,000 and ₦5,000,000.
+	MaxTransferKobo      int64
+	MaxDailyTransferKobo int64
+
+	// Edge protections (see httpapi.Edge). AllowedOrigins is the list from
+	// ALLOWED_ORIGINS; RateLimitPerMin and AuthRateLimitPerMin default to 120
+	// and 10, 0 turns one off; TrustedProxyHops is how many proxies append to
+	// X-Forwarded-For (0: none).
+	AllowedOrigins      []string
+	RateLimitPerMin     int
+	AuthRateLimitPerMin int
+	TrustedProxyHops    int
+
 	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
 	CookieSecure bool
 }
@@ -104,6 +119,48 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		problems = append(problems, "KYC_SANDBOX_APPROVE must be true or false")
 	}
+	limit := func(name string, def int64) int64 {
+		raw := clean(getenv(name))
+		if raw == "" {
+			return def
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 || n > 1<<50 {
+			problems = append(problems, name+" must be a whole number of kobo, 0 or more")
+			return def
+		}
+		return n
+	}
+	c.MaxTransferKobo = limit("MAX_TRANSFER_KOBO", 100_000_000)
+	c.MaxDailyTransferKobo = limit("MAX_DAILY_TRANSFER_KOBO", 500_000_000)
+	if c.MaxTransferKobo > 0 && c.MaxDailyTransferKobo > 0 && c.MaxDailyTransferKobo < c.MaxTransferKobo {
+		problems = append(problems, "MAX_DAILY_TRANSFER_KOBO must not be below MAX_TRANSFER_KOBO")
+	}
+	for _, o := range strings.Split(clean(getenv("ALLOWED_ORIGINS")), ",") {
+		if o = clean(o); o == "" {
+			continue
+		}
+		if u, err := url.Parse(o); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil || strings.Contains(o, "*") {
+			problems = append(problems, "ALLOWED_ORIGINS must be exact origins like https://app.example.com, separated by commas (no path, no *)")
+			break
+		}
+		c.AllowedOrigins = append(c.AllowedOrigins, strings.ToLower(o))
+	}
+	count := func(name string, def, max int) int {
+		raw := clean(getenv(name))
+		if raw == "" {
+			return def
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > max {
+			problems = append(problems, name+" must be a whole number from 0 to "+strconv.Itoa(max))
+			return def
+		}
+		return n
+	}
+	c.RateLimitPerMin = count("RATE_LIMIT_PER_MIN", 120, 100_000)
+	c.AuthRateLimitPerMin = count("AUTH_RATE_LIMIT_PER_MIN", 10, 100_000)
+	c.TrustedProxyHops = count("TRUST_PROXY_HOPS", 0, 5)
 	c.CookieSecure = true
 	switch strings.ToLower(clean(getenv("COOKIE_SECURE"))) {
 	case "", "true", "1":
