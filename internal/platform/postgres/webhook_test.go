@@ -4,18 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"paysplit/internal/allocation"
 	"paysplit/internal/payment"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/postgres/sqlcgen"
+	"paysplit/internal/reconcile"
 	"paysplit/internal/split"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
@@ -187,12 +190,44 @@ func TestWebhookConfirmedPayout(t *testing.T) {
 	if !r.Duplicate {
 		t.Fatal("replay not duplicate")
 	}
-	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); !errors.Is(err, split.ErrConflictingOutcome) {
-		t.Fatalf("got %v", err)
+	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
+		t.Fatalf("a contradiction must be acknowledged, got %v", err)
 	}
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
-	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE event_id=$1 AND status='failed'`, "FAILED_DISBURSEMENT:"+ref); got != 1 {
-		t.Fatal("the mismatch must stay visible in the inbox")
+	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE event_id=$1 AND status='processed'`, "FAILED_DISBURSEMENT:"+ref); got != 1 {
+		t.Fatal("the contradicting event must be final in the inbox")
+	}
+	// A person is told: one open issue, tied to the line, however often it repeats.
+	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.count(t, `SELECT count(*) FROM reconciliation_issues WHERE kind=$1 AND reference=$2 AND status='open' AND line_id IS NOT NULL`,
+		string(reconcile.IssueConflictingOutcome), ref); got != 1 {
+		t.Fatalf("open conflicting_outcome issues = %d, want 1", got)
+	}
+}
+
+// The late-success case from the evaluation: the line failed and the salary
+// was handed back, then the provider says it paid after all. The books stay
+// as they are (the refund stands), the event is acknowledged, and the issue is
+// raised so a person can decide.
+func TestWebhookLateSuccessAfterFailureRaisesIssueAndKeepsBooks(t *testing.T) {
+	w := newWhFixture(t)
+	txRef := "MNFY|" + w.uuid(t)
+	_, err := w.send(w.payInBody(txRef, "600000.00"))
+	must(t, err)
+	ref := w.transferRef(t, w.creditID(t, txRef))
+	_, err = w.send(disb("FAILED_DISBURSEMENT", ref))
+	must(t, err)
+	before := w.books(t)
+	if _, err := w.send(disb("SUCCESSFUL_DISBURSEMENT", ref)); err != nil {
+		t.Fatalf("late success must be acknowledged, got %v", err)
+	}
+	if after := w.books(t); after != before {
+		t.Fatalf("books changed: %+v -> %+v", before, after)
+	}
+	if got := w.count(t, `SELECT count(*) FROM reconciliation_issues WHERE kind='conflicting_outcome' AND reference=$1 AND status='open'`, ref); got != 1 {
+		t.Fatalf("open issues = %d, want 1", got)
 	}
 }
 
@@ -281,11 +316,15 @@ func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
 		t.Fatal("replay not duplicate")
 	}
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
-	// A failed answer after a reversal contradicts the history.
-	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); !errors.Is(err, split.ErrConflictingOutcome) {
+	// A failed answer after a reversal contradicts the history: acknowledged,
+	// books untouched, and a person is told.
+	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
 		t.Fatalf("got %v", err)
 	}
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
+	if got := w.count(t, `SELECT count(*) FROM reconciliation_issues WHERE kind='conflicting_outcome' AND reference=$1`, ref); got != 1 {
+		t.Fatalf("issues = %d, want 1", got)
+	}
 }
 
 // A reversal that arrives before the success event books both steps in one
@@ -660,3 +699,64 @@ func TestTransferReferenceMatchesGo(t *testing.T) {
 		}
 	}
 }
+
+// A webhook must not need a second pooled connection while its transaction
+// holds the first. With a pool of two and many simultaneous pay-ins, a handler
+// that reads eligibility or rules through the pool from inside the transaction
+// leaves every connection held and waiting, and nothing ever finishes.
+func TestConcurrentPayInsDoNotDeadlockASmallPool(t *testing.T) {
+	w := newWhFixture(t)
+	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	must(t, err)
+	cfg.MaxConns = 2
+	small, err := pgxpool.NewWithConfig(w.ctx, cfg)
+	must(t, err)
+	t.Cleanup(small.Close)
+
+	// Reads that go through the small pool, as the real eligibility check and
+	// rules source do.
+	viaPool := func(ctx context.Context) error {
+		var one int
+		return small.QueryRow(ctx, `SELECT 1`).Scan(&one)
+	}
+	p, err := monnify.NewParser(whSecret)
+	must(t, err)
+	clock := fixedNow(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
+	svc := webhook.NewService(p, postgres.NewWebhookStore(small),
+		rulesFn(func(ctx context.Context, _ string) ([]allocation.Rule, error) {
+			return w.rules, viaPool(ctx)
+		}),
+		split.NewService(w.store, clock), clock).
+		WithEligibility(eligFn(func(ctx context.Context, _ string) (bool, error) {
+			return true, viaPool(ctx)
+		}))
+
+	const n = 12
+	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := w.payInBody(fmt.Sprintf("MNFY|pool-%s-%d", w.user, i), "600000.00")
+			_, err := svc.Handle(ctx, body, monnify.Sign(whSecret, body))
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a concurrent pay-in failed (pool deadlock?): %v", err)
+		}
+	}
+	if got := w.count(t, `SELECT count(*) FROM salary_credits WHERE user_id = $1`, w.user); got != n {
+		t.Fatalf("credits = %d, want %d", got, n)
+	}
+}
+
+type eligFn func(ctx context.Context, userID string) (bool, error)
+
+func (e eligFn) CanDisburse(ctx context.Context, u string) (bool, error) { return e(ctx, u) }
