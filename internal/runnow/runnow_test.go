@@ -44,17 +44,32 @@ type rules struct {
 func (r rules) ActiveRules(context.Context, string) ([]allocation.Rule, error) { return r.list, r.err }
 
 type splitter struct {
-	calls   int
-	gotID   string
-	gotTrig split.Trigger
-	res     split.Result
-	err     error
+	balance   money.Kobo
+	unsplit   int
+	balCalls  int
+	gotExpect money.Kobo
+	balErr    error
+	calls     int
+	gotID     string
+	gotTrig   split.Trigger
+	res       split.Result
+	err       error
 }
 
 func (s *splitter) Execute(_ context.Context, id string, _ []allocation.Rule, t split.Trigger) (split.Result, error) {
 	s.calls++
 	s.gotID, s.gotTrig = id, t
 	return s.res, s.err
+}
+
+func (s *splitter) SalaryFunds(context.Context, string) (money.Kobo, int, error) {
+	return s.balance, s.unsplit, nil
+}
+
+func (s *splitter) ExecuteBalance(_ context.Context, _ string, expected money.Kobo, _ []allocation.Rule) (split.Result, error) {
+	s.balCalls++
+	s.gotExpect = expected
+	return s.res, s.balErr
 }
 
 type sink struct{ actions []string }
@@ -167,5 +182,74 @@ func TestPreviewRefusals(t *testing.T) {
 	s.Rules = rules{}
 	if _, err := s.Preview(context.Background(), user); !errors.Is(err, runnow.ErrNoRules) {
 		t.Fatalf("no rules: %v", err)
+	}
+}
+
+// With no credit waiting, Run Now offers what is left in the salary account,
+// and percentages are worked out on that amount.
+func TestPreviewOffersTheSalaryBalanceWhenNoCreditWaits(t *testing.T) {
+	svc, _, c, sp := rig()
+	c.list, sp.balance = nil, 40_000_000
+	pv, err := svc.Preview(context.Background(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Source != runnow.SourceBalance || pv.CreditID != "" || pv.Amount != 40_000_000 {
+		t.Fatalf("%+v", pv)
+	}
+}
+
+func TestPreviewOfAnEmptyBalanceOrWithWaitingCreditsFindsNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bal     money.Kobo
+		unsplit int
+	}{"empty": {0, 0}, "credit first": {40_000_000, 1}} {
+		svc, _, c, sp := rig()
+		c.list, sp.balance, sp.unsplit = nil, tc.bal, tc.unsplit
+		if _, err := svc.Preview(context.Background(), user); !errors.Is(err, runnow.ErrNothingToSplit) {
+			t.Fatalf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestConfirmBalanceSplitsOnlyTheReviewedAmount(t *testing.T) {
+	svc, g, _, sp := rig()
+	sk := &sink{}
+	svc.Audit = audit.Recorder{Sink: sk}
+	out, err := svc.ConfirmBalance(context.Background(), user, 40_000_000)
+	if err != nil || out.Source != runnow.SourceBalance || sp.gotExpect != 40_000_000 || sp.balCalls != 1 {
+		t.Fatalf("%+v %v expect %d calls %d", out, err, sp.gotExpect, sp.balCalls)
+	}
+	if len(sk.actions) != 1 {
+		t.Fatalf("audited %v", sk.actions)
+	}
+	if len(g.calls) != 1 || g.calls[0] != access.RunNow {
+		t.Fatalf("gate %v", g.calls)
+	}
+}
+
+func TestConfirmBalanceErrorsMap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   error
+		want error
+	}{
+		"changed":      {split.ErrBalanceChanged, runnow.ErrBalanceChanged},
+		"nothing":      {split.ErrNoBalance, runnow.ErrNothingToSplit},
+		"credit first": {split.ErrUnsplitCreditsFirst, runnow.ErrNothingToSplit},
+	} {
+		svc, _, _, sp := rig()
+		svc.Audit = audit.Recorder{Sink: &sink{}}
+		sp.balErr = tc.in
+		if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v", name, err)
+		}
+	}
+	svc, g, _, sp := rig()
+	if _, err := svc.ConfirmBalance(context.Background(), user, 0); !errors.Is(err, runnow.ErrNothingToSplit) || sp.balCalls != 0 {
+		t.Fatalf("zero amount: %v calls %d", err, sp.balCalls)
+	}
+	g.err = errors.New("not approved")
+	if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000); err == nil || sp.balCalls != 0 {
+		t.Fatalf("gate must stop it: %v calls %d", err, sp.balCalls)
 	}
 }

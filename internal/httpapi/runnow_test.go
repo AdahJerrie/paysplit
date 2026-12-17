@@ -9,6 +9,7 @@ import (
 
 	"paysplit/internal/httpapi"
 	"paysplit/internal/identity"
+	"paysplit/internal/money"
 	"paysplit/internal/runnow"
 )
 
@@ -19,6 +20,7 @@ type runNowFake struct {
 	gotUser string
 	gotID   string
 	confirm int
+	balance int64
 }
 
 func (f *runNowFake) Preview(_ context.Context, p identity.Principal) (runnow.Preview, error) {
@@ -29,6 +31,12 @@ func (f *runNowFake) Preview(_ context.Context, p identity.Principal) (runnow.Pr
 func (f *runNowFake) Confirm(_ context.Context, p identity.Principal, id string) (runnow.Outcome, error) {
 	f.confirm++
 	f.gotUser, f.gotID = p.UserID, id
+	return f.out, f.err
+}
+
+func (f *runNowFake) ConfirmBalance(_ context.Context, p identity.Principal, expected money.Kobo) (runnow.Outcome, error) {
+	f.confirm++
+	f.gotUser, f.balance = p.UserID, int64(expected)
 	return f.out, f.err
 }
 
@@ -104,5 +112,26 @@ func TestRunNowRoutesAbsentWhenNotConfigured(t *testing.T) {
 	r.id.principal = identity.Principal{UserID: "u", EmailVerified: true}
 	if rec := r.call("GET", "/run-now/preview", "", true); rec.Code != 404 {
 		t.Fatalf("got %d", rec.Code)
+	}
+}
+
+func TestRunNowConfirmBalanceUsesTheReviewedAmount(t *testing.T) {
+	r, f := runNowRig()
+	f.out.Source = runnow.SourceBalance
+	rec := r.call("POST", "/run-now", `{"source":"balance","amount_kobo":4000000}`, true)
+	if rec.Code != 200 || f.gotUser != "u-session" || f.balance != 4_000_000 || f.gotID != "" {
+		t.Fatalf("%d %s user %q amount %d", rec.Code, rec.Body.String(), f.gotUser, f.balance)
+	}
+	if !strings.Contains(rec.Body.String(), `"funds":"balance"`) {
+		t.Fatalf("body %s", rec.Body.String())
+	}
+}
+
+func TestRunNowBalanceChangedIsAConflict(t *testing.T) {
+	r, f := runNowRig()
+	f.err = runnow.ErrBalanceChanged
+	rec := r.call("POST", "/run-now", `{"source":"balance","amount_kobo":4000000}`, true)
+	if rec.Code != 409 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
