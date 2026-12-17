@@ -47,6 +47,9 @@ type Tx interface {
 	ClaimInbox(ctx context.Context, provider, eventID, eventType string, payload []byte) (status string, err error)
 	// FinishInbox sets the status of the row ClaimInbox locked.
 	FinishInbox(ctx context.Context, provider, eventID, status, note string, at time.Time) error
+	// RaiseIssue records something a person must look at, once per
+	// (kind, reference). It commits or rolls back with the event.
+	RaiseIssue(ctx context.Context, kind, reference, lineID, detail string) error
 	// InsertCredit returns created=false, and the existing id, if the provider
 	// reference was already credited.
 	InsertCredit(ctx context.Context, c NewCredit) (id string, created bool, err error)
@@ -120,6 +123,15 @@ func (s *Service) Handle(ctx context.Context, body []byte, signature string) (Re
 		return Result{}, err
 	}
 
+	// Anything that reads through the connection pool is read here, before the
+	// transaction takes its own connection. Reading it inside the transaction
+	// needs a second connection per webhook; when every pooled connection is
+	// held by a webhook waiting for a second one, nothing can finish.
+	var pre preflight
+	if ev.Kind == KindPayIn {
+		pre = s.preflightPayIn(ctx, ev.AccountRef)
+	}
+
 	var res Result
 	err = s.store.InTx(ctx, func(tx Tx) error {
 		res = Result{Kind: ev.Kind, Note: ev.Note}
@@ -133,7 +145,7 @@ func (s *Service) Handle(ctx context.Context, body []byte, signature string) (Re
 		}
 		switch ev.Kind {
 		case KindPayIn:
-			return s.payIn(ctx, tx, ev, &res)
+			return s.payIn(ctx, tx, ev, pre, &res)
 		case KindTransferSettled:
 			return s.settled(ctx, tx, ev, &res)
 		default:
@@ -148,7 +160,7 @@ func (s *Service) Handle(ctx context.Context, body []byte, signature string) (Re
 	return res, nil
 }
 
-func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, res *Result) error {
+func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, pre preflight, res *Result) error {
 	now := s.clock.Now()
 	userID := ev.AccountRef
 	acct, err := tx.Accounts(ctx, userID)
@@ -200,25 +212,24 @@ func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, res *Result) error
 		return err
 	}
 
-	// Eligibility is asked inside the transaction and fails closed: if the
-	// status cannot be read the whole event rolls back and the provider's
-	// retry decides again, rather than splitting for a user who may not be
-	// approved.
+	// Eligibility fails closed: if the status could not be read the whole event
+	// rolls back and the provider's retry decides again, rather than splitting
+	// for a user who may not be approved. Both reads were made before the
+	// transaction opened (see Handle).
 	if s.elig != nil {
-		ok, err := s.elig.CanDisburse(ctx, userID)
-		if err != nil {
-			return fmt.Errorf("check eligibility: %w", err)
+		if pre.eligErr != nil {
+			return fmt.Errorf("check eligibility: %w", pre.eligErr)
 		}
-		if !ok {
+		if !pre.eligible {
 			return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxProcessed,
 				"identity verification not approved; credit left unallocated", now)
 		}
 	}
 
-	rules, err := s.rules.ActiveRules(ctx, userID)
-	if err != nil {
-		return err
+	if pre.rulesErr != nil {
+		return pre.rulesErr
 	}
+	rules := pre.rules
 	note := ""
 	if len(rules) == 0 {
 		// One execution per credit is allowed, ever. With nothing to split,
@@ -234,18 +245,68 @@ func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, res *Result) error
 	return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxProcessed, note, now)
 }
 
+// preflight holds what a pay-in needs from the pool. Errors are kept, not
+// returned, so that the order of failures inside the transaction is unchanged
+// (an unknown account is still reported before an eligibility error).
+type preflight struct {
+	eligible bool
+	eligErr  error
+	rules    []allocation.Rule
+	rulesErr error
+}
+
+func (s *Service) preflightPayIn(ctx context.Context, userID string) preflight {
+	var p preflight
+	p.eligible = true
+	if s.elig != nil {
+		p.eligible, p.eligErr = s.elig.CanDisburse(ctx, userID)
+		if p.eligErr != nil || !p.eligible {
+			return p
+		}
+	}
+	p.rules, p.rulesErr = s.rules.ActiveRules(ctx, userID)
+	return p
+}
+
 func (s *Service) settled(ctx context.Context, tx Tx, ev Event, res *Result) error {
 	out, err := s.split.SettleTransferIn(ctx, tx, ev.TransferRef, ev.Outcome)
 	switch {
 	case errors.Is(err, split.ErrLineNotFound):
 		res.Note = "unknown transfer reference"
 		return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxIgnored, res.Note, s.clock.Now())
+	case errors.Is(err, split.ErrConflictingOutcome):
+		return s.conflict(ctx, tx, ev, err, res)
 	case err != nil:
 		return err
 	}
 	res.Duplicate = !out.Applied
 	return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxProcessed, "", s.clock.Now())
 }
+
+// conflict handles a provider answer that contradicts a final line, for
+// example SUCCESSFUL_DISBURSEMENT after the line failed and the salary was
+// handed back. Returning an error would roll the event back and make the
+// provider retry it for ever, and nothing would tell a person. Nothing was
+// booked for the event (the check comes before any posting), so the books stay
+// as they are, a reconciliation issue is recorded in the same transaction and
+// the event is acknowledged.
+func (s *Service) conflict(ctx context.Context, tx Tx, ev Event, cause error, res *Result) error {
+	lineID := ""
+	if l, err := tx.LineByTransferReference(ctx, ev.TransferRef); err == nil {
+		lineID = l.ID
+	}
+	detail := fmt.Sprintf("%s webhook %s contradicts the recorded final status: %v", ev.Provider, ev.EventID, cause)
+	if err := tx.RaiseIssue(ctx, string(conflictingOutcomeKind), ev.TransferRef, lineID, detail); err != nil {
+		return err
+	}
+	res.Note = "conflicting outcome; reconciliation issue raised"
+	return tx.FinishInbox(ctx, ev.Provider, ev.EventID, InboxProcessed, res.Note, s.clock.Now())
+}
+
+// conflictingOutcomeKind matches reconcile.IssueConflictingOutcome. It is
+// spelled here so this package does not import reconcile; a test in the
+// postgres package keeps the two equal.
+const conflictingOutcomeKind = "conflicting_outcome"
 
 func enqueueEmail(ctx context.Context, tx Tx, template, key, userID string, data map[string]any) error {
 	job, err := json.Marshal(split.EmailJob{Template: template, UserID: userID, Data: data})
