@@ -20,9 +20,9 @@ UPDATE kyc_profiles
 
 -- name: UpsertKYCIdentifier :exec
 -- The encrypted identifier that passed verification; a later pass replaces it.
-INSERT INTO kyc_identifiers (user_id, id_type, id_enc) VALUES ($1, $2, $3)
+INSERT INTO kyc_identifiers (user_id, id_type, id_enc, id_hash) VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id) DO UPDATE
-   SET id_type = EXCLUDED.id_type, id_enc = EXCLUDED.id_enc, updated_at = now();
+   SET id_type = EXCLUDED.id_type, id_enc = EXCLUDED.id_enc, id_hash = EXCLUDED.id_hash, updated_at = now();
 
 -- name: GetKYCIdentifier :one
-SELECT user_id, id_type, id_enc, created_at, updated_at FROM kyc_identifiers WHERE user_id = $1;
+SELECT user_id, id_type, id_enc, created_at, updated_at, id_hash FROM kyc_identifiers WHERE user_id = $1;

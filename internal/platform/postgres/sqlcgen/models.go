@@ -165,6 +165,7 @@ type KycIdentifier struct {
 	IDEnc     string
 	CreatedAt pgtype.Timestamptz
 	UpdatedAt pgtype.Timestamptz
+	IDHash    pgtype.Text
 }
 
 type KycProfile struct {

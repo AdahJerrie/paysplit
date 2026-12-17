@@ -16,6 +16,9 @@ var (
 	ErrAlreadyVerified = errors.New("identity is already verified")
 	// ErrNoIdentifier means no verified identifier is stored for the user.
 	ErrNoIdentifier = errors.New("no verified identifier stored")
+	// ErrIdentifierInUse means another account already holds this number. The
+	// answer is deliberately the same whoever holds it.
+	ErrIdentifierInUse = errors.New("this number cannot be used for verification")
 	// ErrRateLimited means too many identity submissions for this user.
 	ErrRateLimited = errors.New("too many verification attempts, try again later")
 )
@@ -37,7 +40,11 @@ type NameSource interface {
 // Vault keeps the encrypted identifier, so the salary account can be created
 // later without asking for it again. Save replaces any earlier value.
 type Vault interface {
-	Save(ctx context.Context, userID string, t IDType, encrypted string) error
+	// Save returns ErrIdentifierInUse when another user already holds the
+	// number (hash is its blind-index fingerprint, see secret.Cipher.Blind).
+	Save(ctx context.Context, userID string, t IDType, encrypted, hash string) error
+	// Taken reports whether a different user already holds the number.
+	Taken(ctx context.Context, userID string, t IDType, hash string) (bool, error)
 }
 
 // Limiter is the per-key attempt counter (identity.Limiter has this shape).
@@ -72,12 +79,18 @@ type Submission struct {
 	Message string
 }
 
-// SubmitIdentity verifies a BVN for the user. A vendor outage returns
+// SubmitIdentity verifies a BVN or NIN for the user. A vendor outage returns
 // ErrUnavailable and changes nothing. Only a pass stores the number, and the
 // number is stored before the pass is recorded, so an approved user always
 // has a stored number.
-func (f *Flow) SubmitIdentity(ctx context.Context, userID, bvn string) (Submission, error) {
-	if userID == "" {
+//
+// One number, one account: after the vendor confirms the number AND the
+// user's names, a number already held by another account is refused with
+// ErrIdentifierInUse and nothing is recorded. The check comes after the
+// vendor on purpose: only someone whose names match the record can learn
+// that a number is taken, so the endpoint is no lookup for random numbers.
+func (f *Flow) SubmitIdentity(ctx context.Context, userID string, idType IDType, number string) (Submission, error) {
+	if userID == "" || (idType != BVN && idType != NIN) {
 		return Submission{}, ErrInvalidInput
 	}
 	ok, err := f.Limiter.Allow(ctx, "kyc:"+userID, submitLimit, submitWindow)
@@ -96,16 +109,29 @@ func (f *Flow) SubmitIdentity(ctx context.Context, userID, bvn string) (Submissi
 	if err != nil {
 		return Submission{}, fmt.Errorf("look up names: %w", err)
 	}
-	out, err := f.Service.StartIdentity(ctx, Request{UserID: userID, IDType: BVN, IDNumber: bvn, FirstName: first, LastName: last})
+	out, err := f.Service.StartIdentity(ctx, Request{UserID: userID, IDType: idType, IDNumber: number, FirstName: first, LastName: last})
 	if err != nil {
 		return Submission{}, err
 	}
 	if out.Check == CheckPassed {
-		enc, err := f.Cipher.Encrypt(bvn, IdentifierContext(userID))
+		hash := f.Cipher.Blind(secret.IdentifierIndexContext(string(idType)), number)
+		taken, err := f.Vault.Taken(ctx, userID, idType, hash)
+		if err != nil {
+			return Submission{}, fmt.Errorf("check identifier: %w", err)
+		}
+		if taken {
+			f.record(ctx, userID, audit.KYCResultRecorded, audit.Meta{"step": string(StepIdentity), "check": "duplicate"})
+			return Submission{}, ErrIdentifierInUse
+		}
+		enc, err := f.Cipher.Encrypt(number, IdentifierContext(userID))
 		if err != nil {
 			return Submission{}, fmt.Errorf("encrypt identifier: %w", err)
 		}
-		if err := f.Vault.Save(ctx, userID, BVN, enc); err != nil {
+		if err := f.Vault.Save(ctx, userID, idType, enc, hash); err != nil {
+			if errors.Is(err, ErrIdentifierInUse) {
+				f.record(ctx, userID, audit.KYCResultRecorded, audit.Meta{"step": string(StepIdentity), "check": "duplicate"})
+				return Submission{}, ErrIdentifierInUse
+			}
 			return Submission{}, fmt.Errorf("store identifier: %w", err)
 		}
 	}

@@ -61,16 +61,31 @@ type names struct{ first, last string }
 func (n names) Names(context.Context, string) (string, string, error) { return n.first, n.last, nil }
 
 type vault struct {
-	saved map[string]string
-	err   error
+	saved  map[string]string
+	types  map[string]kyc.IDType
+	owner  map[string]string // type|hash -> user
+	err    error
+	raceTo string // when set, Taken says no but Save loses the race to this user
 }
 
-func (v *vault) Save(_ context.Context, id string, _ kyc.IDType, enc string) error {
+func (v *vault) Save(_ context.Context, id string, t kyc.IDType, enc, hash string) error {
 	if v.err != nil {
 		return v.err
 	}
-	v.saved[id] = enc
+	key := string(t) + "|" + hash
+	if o, ok := v.owner[key]; (ok && o != id) || v.raceTo != "" {
+		return kyc.ErrIdentifierInUse
+	}
+	if v.owner == nil {
+		v.owner, v.types = map[string]string{}, map[string]kyc.IDType{}
+	}
+	v.saved[id], v.owner[key], v.types[id] = enc, id, t
 	return nil
+}
+
+func (v *vault) Taken(_ context.Context, id string, t kyc.IDType, hash string) (bool, error) {
+	o, ok := v.owner[string(t)+"|"+hash]
+	return ok && o != id, nil
 }
 
 type limiter struct {
@@ -126,7 +141,7 @@ func newRig(t *testing.T) *rig {
 
 func TestAPassStoresTheNumberEncryptedAndRecordsTheStep(t *testing.T) {
 	r := newRig(t)
-	sub, err := r.f.SubmitIdentity(context.Background(), "u1", bvn)
+	sub, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +170,7 @@ func TestOnlyAPassIsStored(t *testing.T) {
 	for _, c := range []kyc.Check{kyc.CheckFailed, kyc.CheckNotFound, kyc.CheckPending} {
 		r := newRig(t)
 		r.prov.res = kyc.Result{Check: c}
-		sub, err := r.f.SubmitIdentity(context.Background(), "u1", bvn)
+		sub, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn)
 		if err != nil || len(r.v.saved) != 0 || sub.Check != c {
 			t.Fatalf("%s: stored %v, %+v, %v", c, r.v.saved, sub, err)
 		}
@@ -168,7 +183,7 @@ func TestOnlyAPassIsStored(t *testing.T) {
 func TestAnOutageChangesNothing(t *testing.T) {
 	r := newRig(t)
 	r.prov.err = kyc.ErrUnavailable
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); !errors.Is(err, kyc.ErrUnavailable) {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); !errors.Is(err, kyc.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
 	if len(r.prof.p) != 0 || len(r.v.saved) != 0 || len(r.rec.acts) != 0 {
@@ -179,7 +194,7 @@ func TestAnOutageChangesNothing(t *testing.T) {
 func TestBadNumbersNeverReachTheVendor(t *testing.T) {
 	for _, n := range []string{"", "123", "2221234567a", "222123456789"} {
 		r := newRig(t)
-		if _, err := r.f.SubmitIdentity(context.Background(), "u1", n); !errors.Is(err, kyc.ErrInvalidInput) || r.prov.calls != 0 {
+		if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, n); !errors.Is(err, kyc.ErrInvalidInput) || r.prov.calls != 0 {
 			t.Errorf("%q: %v calls %d", n, err, r.prov.calls)
 		}
 	}
@@ -187,12 +202,12 @@ func TestBadNumbersNeverReachTheVendor(t *testing.T) {
 
 func TestAnAlreadyVerifiedUserCannotSwapTheNumber(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); err != nil {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err != nil {
 		t.Fatal(err)
 	}
 	first := r.v.saved["u1"]
 	r.prov.calls = 0
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", "22299999999"); !errors.Is(err, kyc.ErrAlreadyVerified) {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, "22299999999"); !errors.Is(err, kyc.ErrAlreadyVerified) {
 		t.Fatalf("err = %v", err)
 	}
 	if r.prov.calls != 0 || r.v.saved["u1"] != first {
@@ -203,7 +218,7 @@ func TestAnAlreadyVerifiedUserCannotSwapTheNumber(t *testing.T) {
 func TestRateLimitStopsBeforeTheVendor(t *testing.T) {
 	r := newRig(t)
 	r.lim.allow = false
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); !errors.Is(err, kyc.ErrRateLimited) || r.prov.calls != 0 {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); !errors.Is(err, kyc.ErrRateLimited) || r.prov.calls != 0 {
 		t.Fatalf("err %v calls %d", err, r.prov.calls)
 	}
 	if len(r.lim.keys) != 1 || r.lim.keys[0] != "kyc:u1" {
@@ -214,7 +229,7 @@ func TestRateLimitStopsBeforeTheVendor(t *testing.T) {
 func TestIfStoringFailsNothingIsRecordedAsPassed(t *testing.T) {
 	r := newRig(t)
 	r.v.err = errors.New("db down")
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); err == nil {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err == nil {
 		t.Fatal("want an error")
 	}
 	if p := r.prof.p["u1"]; p.Identity == kyc.CheckPassed {
@@ -224,7 +239,7 @@ func TestIfStoringFailsNothingIsRecordedAsPassed(t *testing.T) {
 
 func TestAuditMetadataHasNoIdentifier(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); err != nil {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.rec.acts) != 1 || r.rec.acts[0] != audit.KYCResultRecorded {
@@ -243,7 +258,7 @@ func TestSandboxApprovalAloneNeverApproves(t *testing.T) {
 	if err != nil || st == kyc.Approved {
 		t.Fatalf("liveness alone gave %q %v", st, err)
 	}
-	if _, err := r.f.SubmitIdentity(context.Background(), "u1", bvn); err != nil {
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ := r.f.Profile(context.Background(), "u1"); p.Status != kyc.Approved {
@@ -263,5 +278,80 @@ func TestProfileOfAnUnstartedUser(t *testing.T) {
 	p, err := r.f.Profile(context.Background(), "u9")
 	if err != nil || p.Status != kyc.NotStarted || p.Identity != kyc.CheckNotRun {
 		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestANumberHeldByAnotherAccountIsRefusedAfterTheVendorPasses(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err != nil {
+		t.Fatal(err)
+	}
+	r.prov.calls = 0
+	_, err := r.f.SubmitIdentity(context.Background(), "u2", kyc.BVN, bvn)
+	if !errors.Is(err, kyc.ErrIdentifierInUse) {
+		t.Fatalf("err = %v", err)
+	}
+	if r.prov.calls != 1 {
+		t.Fatalf("the vendor must be asked first (names must match), calls = %d", r.prov.calls)
+	}
+	if _, ok := r.v.saved["u2"]; ok {
+		t.Fatal("a refused number was stored")
+	}
+	if p, _ := r.prof.Get(context.Background(), "u2"); p.Identity == kyc.CheckPassed {
+		t.Fatalf("a refused number must not pass the step: %+v", p)
+	}
+	last := r.rec.events[len(r.rec.events)-1]
+	if last["check"] != "duplicate" {
+		t.Fatalf("the attempt must be audited: %v", last)
+	}
+	for _, e := range r.rec.events {
+		for _, v := range e {
+			if s, ok := v.(string); ok && strings.Contains(s, bvn) {
+				t.Fatalf("the number reached the audit log: %v", e)
+			}
+		}
+	}
+}
+
+func TestAWrongPersonCannotLearnWhichNumbersAreTaken(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.BVN, bvn); err != nil {
+		t.Fatal(err)
+	}
+	// The vendor says the names do not match this number: the answer is the
+	// normal "failed", exactly as for a number nobody holds.
+	r.prov.res = kyc.Result{Check: kyc.CheckFailed}
+	sub, err := r.f.SubmitIdentity(context.Background(), "u2", kyc.BVN, bvn)
+	if err != nil || sub.Check != kyc.CheckFailed {
+		t.Fatalf("%+v %v", sub, err)
+	}
+}
+
+func TestTwoRequestsRacingForOneNumberCannotBothWin(t *testing.T) {
+	r := newRig(t)
+	r.v.raceTo = "u9" // Taken says free, then the database index says no
+	if _, err := r.f.SubmitIdentity(context.Background(), "u2", kyc.BVN, bvn); !errors.Is(err, kyc.ErrIdentifierInUse) {
+		t.Fatalf("err = %v", err)
+	}
+	if p, _ := r.prof.Get(context.Background(), "u2"); p.Identity == kyc.CheckPassed {
+		t.Fatal("the step passed although the number was not stored")
+	}
+}
+
+func TestANINIsCheckedAndStoredAsANIN(t *testing.T) {
+	r := newRig(t)
+	sub, err := r.f.SubmitIdentity(context.Background(), "u1", kyc.NIN, bvn)
+	if err != nil || sub.Check != kyc.CheckPassed {
+		t.Fatalf("%+v %v", sub, err)
+	}
+	if r.prov.got.IDType != kyc.NIN || r.v.types["u1"] != kyc.NIN {
+		t.Fatalf("vendor saw %q, vault saved %q", r.prov.got.IDType, r.v.types["u1"])
+	}
+	// The same digits as a BVN are a different identity.
+	if _, err := r.f.SubmitIdentity(context.Background(), "u2", kyc.BVN, bvn); err != nil {
+		t.Fatalf("a BVN equal in digits to someone's NIN is not a duplicate: %v", err)
+	}
+	if _, err := r.f.SubmitIdentity(context.Background(), "u3", kyc.IDType("passport"), bvn); !errors.Is(err, kyc.ErrInvalidInput) {
+		t.Fatalf("unknown type: %v", err)
 	}
 }

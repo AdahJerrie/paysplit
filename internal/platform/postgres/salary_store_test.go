@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -104,7 +105,7 @@ func TestCreateSalaryAccountEndToEndOnPostgres(t *testing.T) {
 	f := newKYCFixture(t)
 	uid := f.newUser(t)
 	key := make([]byte, 32)
-	key[0] = 11
+	_, _ = crand.Read(key) // fresh per run: identifier fingerprints must not collide with earlier runs
 	c, err := secret.New(key)
 	must(t, err)
 	vault := postgres.NewIdentifierVault(f.pool)
@@ -122,7 +123,7 @@ func TestCreateSalaryAccountEndToEndOnPostgres(t *testing.T) {
 	}
 	enc, err := c.Encrypt("22212345678", kyc.IdentifierContext(uid))
 	must(t, err)
-	must(t, vault.Save(f.ctx, uid, kyc.BVN, enc))
+	must(t, vault.Save(f.ctx, uid, kyc.BVN, enc, c.Blind(secret.IdentifierIndexContext("bvn"), "22212345678")))
 
 	got, created, err := svc.Create(f.ctx, p)
 	if err != nil || !created || got != wema {
