@@ -63,6 +63,9 @@ type Deps struct {
 	CookieSecure bool
 	// SessionTTL is the cookie lifetime; it should match the identity service.
 	SessionTTL time.Duration
+	// Edge adds CORS, the cross-site write check and rate limits in front of
+	// the router. The zero value leaves the router as it is.
+	Edge Edge
 }
 
 // New returns the router. Patterns carry the method, so a wrong method is a 405.
@@ -107,7 +110,7 @@ func New(d Deps) http.Handler {
 	if d.Salary != nil && d.Identity != nil {
 		h.salaryRoutes(mux)
 	}
-	return mux
+	return d.Edge.wrap(mux, h)
 }
 
 type handlers struct{ Deps }
