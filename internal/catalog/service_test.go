@@ -13,6 +13,7 @@ import (
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
 	"paysplit/internal/money"
+	"paysplit/internal/payment"
 	"paysplit/internal/secret"
 	"paysplit/internal/testutil/catstore"
 )
@@ -38,12 +39,32 @@ func (s *sink) actions() []string {
 	return out
 }
 
+// namesFake is the bank's name enquiry. Unknown accounts are "not found"; down
+// makes every call fail the way a provider outage does.
+type namesFake struct {
+	names map[string]string // bankCode+"/"+number -> name
+	down  bool
+	calls int
+}
+
+func (n *namesFake) ResolveAccount(_ context.Context, bank, number string) (string, error) {
+	n.calls++
+	if n.down {
+		return "", errors.New("provider timeout")
+	}
+	if name, ok := n.names[bank+"/"+number]; ok {
+		return name, nil
+	}
+	return "", payment.ErrAccountNotFound
+}
+
 type env struct {
-	db  *catstore.DB
-	svc *catalog.Service
-	kyc *kycFake
-	log *sink
-	me  identity.Principal
+	names *namesFake
+	db    *catstore.DB
+	svc   *catalog.Service
+	kyc   *kycFake
+	log   *sink
+	me    identity.Principal
 }
 
 func newEnv(t *testing.T) *env {
@@ -54,8 +75,9 @@ func newEnv(t *testing.T) *env {
 	}
 	db, k, log := catstore.New(), &kycFake{status: kyc.Approved}, &sink{}
 	n := 0
-	return &env{db: db, kyc: k, log: log, me: identity.Principal{UserID: "u1", SessionID: "s", EmailVerified: true},
-		svc: &catalog.Service{Store: db, Cipher: c, Guard: access.Guard{KYC: k, Audit: log}, Audit: audit.Recorder{Sink: log},
+	names := &namesFake{names: map[string]string{"058/0123456789": "ADA  OBI", "058/9876543210": "ADA OBI NEW", "044/9876543210": "OTHER PERSON"}}
+	return &env{names: names, db: db, kyc: k, log: log, me: identity.Principal{UserID: "u1", SessionID: "s", EmailVerified: true},
+		svc: &catalog.Service{Store: db, Cipher: c, Guard: access.Guard{KYC: k, Audit: log}, Audit: audit.Recorder{Sink: log}, Names: names,
 			NewID: func() string { n++; return "ben-" + string(rune('0'+n)) }}}
 }
 
@@ -236,7 +258,7 @@ func TestBeneficiaryValidation(t *testing.T) {
 		{"short account", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "012345678" }), "account_number"},
 		{"letters in account", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "01234abcde" }), "account_number"},
 		{"empty account on create", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "" }), "account_number"},
-		{"no verified name", mod(func(i *catalog.BeneficiaryInput) { i.AccountName = "" }), "account_name"},
+		{"no such account", mod(func(i *catalog.BeneficiaryInput) { i.AccountNumber = "1111111111" }), "account_number"},
 		{"bad bank code", mod(func(i *catalog.BeneficiaryInput) { i.BankCode = "GTB" }), "bank_code"},
 		{"bad category", mod(func(i *catalog.BeneficiaryInput) { i.Category = "friend" }), "category"},
 		{"no name", mod(func(i *catalog.BeneficiaryInput) { i.Name = "" }), "name"},
@@ -257,27 +279,106 @@ func TestBeneficiaryUpdateKeepsOrReplacesTheNumber(t *testing.T) {
 	ctx := context.Background()
 	b := e.ben(t, e.me, "Mama")
 	before := e.db.Ciphertext(b.ID)
+	calls := e.names.calls
 
-	in := catalog.BeneficiaryInput{Name: "Mum", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountName: "ADA OBI", Narration: "rent"}
+	// Same bank, no new number: nothing to check, the stored name stays.
+	in := catalog.BeneficiaryInput{Name: "Mum", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountName: "FORGED", Narration: "rent"}
 	got, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in)
-	if err != nil || got.Name != "Mum" || got.AccountLast4 != "6789" || e.db.Ciphertext(b.ID) != before {
-		t.Fatalf("%+v %v", got, err)
+	if err != nil || got.Name != "Mum" || got.AccountLast4 != "6789" || got.AccountName != "ADA OBI" || e.db.Ciphertext(b.ID) != before || e.names.calls != calls {
+		t.Fatalf("%+v %v calls=%d", got, err, e.names.calls)
 	}
-	in.AccountNumber, in.AccountName = "9876543210", "ADA OBI NEW"
+	// New number: the bank is asked again and its name replaces the old one.
+	in.AccountNumber = "9876543210"
 	got, err = e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in)
-	if err != nil || got.AccountLast4 != "3210" || e.db.Ciphertext(b.ID) == before {
+	if err != nil || got.AccountLast4 != "3210" || got.AccountName != "ADA OBI NEW" || e.db.Ciphertext(b.ID) == before {
 		t.Fatalf("%+v %v", got, err)
 	}
 	c, _ := secret.New(make([]byte, 32))
 	if n, err := c.Decrypt(e.db.Ciphertext(b.ID), "beneficiary.account:"+b.ID); err != nil || n != "9876543210" {
 		t.Fatalf("%q %v", n, err)
 	}
-	in.AccountName = ""
-	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err == nil {
-		t.Fatal("a changed account needs a verified name")
-	}
-	in.AccountName = "ADA OBI NEW"
+	// Another user cannot touch it, and is not told whether it exists.
 	if _, err := e.svc.UpdateBeneficiary(ctx, e.as("u2"), b.ID, in); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestBeneficiaryNameComesFromTheBankNotTheClient(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	in := catalog.BeneficiaryInput{Name: "Mama", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789", AccountName: "SOMEONE ELSE"}
+	b, err := e.svc.CreateBeneficiary(ctx, e.me, in)
+	if err != nil || b.AccountName != "ADA OBI" {
+		t.Fatalf("the bank's name (spaces collapsed) must win: %+v %v", b, err)
+	}
+}
+
+func TestBeneficiaryNeedsTheBankToAnswer(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	good := e.ben(t, e.me, "Mama")
+	in := catalog.BeneficiaryInput{Name: "Pa", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789"}
+
+	e.names.down = true
+	if _, err := e.svc.CreateBeneficiary(ctx, e.me, in); !errors.Is(err, catalog.ErrNameEnquiryUnavailable) {
+		t.Fatalf("an outage is not 'no such account': %v", err)
+	}
+	if got, _ := e.svc.ListBeneficiaries(ctx, e.me); len(got) != 1 {
+		t.Fatalf("nothing is saved when the bank cannot answer: %d", len(got))
+	}
+	in.AccountNumber = "9876543210"
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, good.ID, in); !errors.Is(err, catalog.ErrNameEnquiryUnavailable) {
+		t.Fatalf("%v", err)
+	}
+	e.names.down = false
+
+	// An unknown account is a validation error, not an outage.
+	in.AccountNumber = "1111111111"
+	_, err := e.svc.UpdateBeneficiary(ctx, e.me, good.ID, in)
+	if _, ok := fields(t, err)["account_number"]; !ok {
+		t.Fatalf("%v", err)
+	}
+	// A changed bank needs the number again: the stored one is never echoed.
+	in.AccountNumber, in.BankCode = "", "044"
+	_, err = e.svc.UpdateBeneficiary(ctx, e.me, good.ID, in)
+	if _, ok := fields(t, err)["account_number"]; !ok {
+		t.Fatalf("%v", err)
+	}
+	// With the number it is checked at the new bank.
+	in.AccountNumber = "9876543210"
+	got, err := e.svc.UpdateBeneficiary(ctx, e.me, good.ID, in)
+	if err != nil || got.AccountName != "OTHER PERSON" || got.BankCode != "044" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestBeneficiaryAccountCannotChangeWhileATransferIsPending(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mama")
+	e.db.SetPending(b.ID, true)
+	in := catalog.BeneficiaryInput{Name: "Mum", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountNumber: "9876543210"}
+	var ce *catalog.ConflictError
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); !errors.As(err, &ce) || !strings.Contains(ce.Reason, "in progress") {
+		t.Fatalf("%v", err)
+	}
+	// Renaming does not redirect money, so it is still allowed.
+	in.AccountNumber = ""
+	if got, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err != nil || got.Name != "Mum" || got.AccountName != "ADA OBI" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	e.db.SetPending(b.ID, false)
+	in.AccountNumber = "9876543210"
+	if got, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err != nil || got.AccountName != "ADA OBI NEW" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestBeneficiaryWithoutAResolverIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Names = nil
+	in := catalog.BeneficiaryInput{Name: "Mama", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789"}
+	if _, err := e.svc.CreateBeneficiary(context.Background(), e.me, in); !errors.Is(err, catalog.ErrNameEnquiryUnavailable) {
 		t.Fatalf("%v", err)
 	}
 }

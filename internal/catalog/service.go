@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 
 	"paysplit/internal/access"
 	"paysplit/internal/allocation"
 	"paysplit/internal/audit"
 	"paysplit/internal/identity"
 	"paysplit/internal/money"
+	"paysplit/internal/payment"
 	"paysplit/internal/secret"
 )
 
@@ -21,6 +23,9 @@ type Service struct {
 	Cipher *secret.Cipher
 	Guard  access.Guard
 	Audit  audit.Recorder
+	// Names is the provider's name enquiry. Required: a beneficiary is only
+	// saved with the account name the bank returns.
+	Names payment.AccountResolver
 	// NewID makes a beneficiary id (the id is part of the encryption context, so
 	// it must exist before the row). Defaults to a random UUID.
 	NewID func() string
@@ -44,6 +49,32 @@ func (s *Service) record(ctx context.Context, p identity.Principal, a audit.Acti
 	if err := s.Audit.Record(ctx, p.UserID, a, meta); err != nil && s.AuditFailed != nil {
 		s.AuditFailed(a, err)
 	}
+}
+
+// ErrNameEnquiryUnavailable means the account name could not be checked right
+// now (provider down or not configured). Nothing is saved; the user can try
+// again. It is never taken to mean the account does not exist.
+var ErrNameEnquiryUnavailable = errors.New("the account name could not be checked right now")
+
+// verifiedName asks the bank who owns the account. A definite "no such account"
+// becomes a validation error on account_number; any other failure is
+// ErrNameEnquiryUnavailable. It is called outside any database transaction.
+func (s *Service) verifiedName(ctx context.Context, bankCode, accountNumber string) (string, error) {
+	if s.Names == nil {
+		return "", fmt.Errorf("%w: name enquiry is not configured", ErrNameEnquiryUnavailable)
+	}
+	name, err := s.Names.ResolveAccount(ctx, bankCode, accountNumber)
+	switch {
+	case errors.Is(err, payment.ErrAccountNotFound):
+		return "", &identity.ValidationError{Fields: map[string]string{"account_number": "was not found at that bank"}}
+	case err != nil:
+		return "", fmt.Errorf("%w: %v", ErrNameEnquiryUnavailable, err)
+	}
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return "", fmt.Errorf("%w: the bank returned no name", ErrNameEnquiryUnavailable)
+	}
+	return name, nil
 }
 
 func signedIn(p identity.Principal) error {
@@ -154,6 +185,11 @@ func (s *Service) CreateBeneficiary(ctx context.Context, p identity.Principal, i
 	if err := in.validate(true); err != nil {
 		return Beneficiary{}, err
 	}
+	name, err := s.verifiedName(ctx, in.BankCode, in.AccountNumber)
+	if err != nil {
+		return Beneficiary{}, err
+	}
+	in.AccountName = name
 	id := s.newID()
 	enc, err := s.Cipher.Encrypt(in.AccountNumber, beneficiaryContext(id))
 	if err != nil {
@@ -177,9 +213,11 @@ func (s *Service) ListBeneficiaries(ctx context.Context, p identity.Principal) (
 	return out, err
 }
 
-// UpdateBeneficiary changes details. When the bank or account number changes
-// the caller must pass the account name from a fresh name enquiry (FR-10); the
-// service cannot check that, it can only refuse an empty one.
+// UpdateBeneficiary changes details. When the bank or the account number
+// changes, the bank is asked who owns the new account and that name replaces
+// the old one (FR-10); a changed bank needs the account number again, because
+// the stored one is never sent back to the client. A name sent by the client
+// is never used.
 func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, id string, in BeneficiaryInput) (Beneficiary, error) {
 	if err := signedIn(p); err != nil {
 		return Beneficiary{}, err
@@ -187,7 +225,9 @@ func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, i
 	if err := in.validate(false); err != nil {
 		return Beneficiary{}, err
 	}
-	var out Beneficiary
+	// First look: who owns it, and does the account change? No network call
+	// while a transaction is open.
+	var current Beneficiary
 	err := s.Store.RunInTx(ctx, func(tx Tx) error {
 		b, err := tx.GetBeneficiary(ctx, id)
 		if err != nil {
@@ -196,9 +236,45 @@ func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, i
 		if err := s.Guard.Owns(ctx, p, "beneficiary", b.UserID); err != nil {
 			return err
 		}
+		current = b
+		return nil
+	})
+	if err != nil {
+		return Beneficiary{}, err
+	}
+	newName := ""
+	if in.BankCode != current.BankCode || in.AccountNumber != "" {
+		if in.AccountNumber == "" {
+			return Beneficiary{}, &identity.ValidationError{Fields: map[string]string{"account_number": "is required when the bank changes"}}
+		}
+		if newName, err = s.verifiedName(ctx, in.BankCode, in.AccountNumber); err != nil {
+			return Beneficiary{}, err
+		}
+	}
+	var out Beneficiary
+	err = s.Store.RunInTx(ctx, func(tx Tx) error {
+		b, err := tx.GetBeneficiary(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "beneficiary", b.UserID); err != nil {
+			return err
+		}
+		if newName != "" {
+			pending, err := tx.BeneficiaryHasPendingTransfer(ctx, id)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return &ConflictError{Reason: "a transfer to this beneficiary is still in progress; change the account when it finishes"}
+			}
+		}
 		var enc *string
 		b.Name, b.Category, b.Narration = in.Name, in.Category, in.Narration
-		b.BankCode, b.BankName, b.AccountName = in.BankCode, in.BankName, in.AccountName
+		b.BankCode, b.BankName = in.BankCode, in.BankName
+		if newName != "" {
+			b.AccountName = newName
+		}
 		if in.AccountNumber != "" {
 			e, err := s.Cipher.Encrypt(in.AccountNumber, beneficiaryContext(id))
 			if err != nil {

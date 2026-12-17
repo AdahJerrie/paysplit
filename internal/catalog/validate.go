@@ -86,7 +86,8 @@ func (in *BeneficiaryInput) validate(needAccount bool) error {
 	if (needAccount || in.AccountNumber != "") && !nubanRe.MatchString(in.AccountNumber) {
 		f["account_number"] = "must be 10 digits"
 	}
-	in.AccountName = nameOK(f, "account_name", in.AccountName, 100)
+	// AccountName is not read from the user: it is the name the bank returns.
+	in.AccountName = ""
 	in.Narration = strings.TrimSpace(in.Narration)
 	if utf8.RuneCountInString(in.Narration) > 100 {
 		f["narration"] = "is too long"
