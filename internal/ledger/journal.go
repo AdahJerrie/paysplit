@@ -19,7 +19,7 @@ const (
 type Direction string
 
 const (
-	Debit  Direction = "debit"
+	Debit           Direction = "debit"
 	DirectionCredit Direction = "credit"
 )
 

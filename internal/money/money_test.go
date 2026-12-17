@@ -9,10 +9,10 @@ func TestPercentageFloorsAndNeverExceedsSalary(t *testing.T) {
 		bps    int
 		want   Kobo
 	}{
-		{60_000_000, 1000, 6_000_000},   // 10% of 600,000 naira
-		{100, 1, 0},                     // 0.01% of 1 naira floors to 0
-		{10_001, 3333, 3333},            // floor, not round-half-up (3333.333 -> 3333)
-		{1, 10000, 1},                   // 100%
+		{60_000_000, 1000, 6_000_000}, // 10% of 600,000 naira
+		{100, 1, 0},                   // 0.01% of 1 naira floors to 0
+		{10_001, 3333, 3333},          // floor, not round-half-up (3333.333 -> 3333)
+		{1, 10000, 1},                 // 100%
 	}
 	for _, tc := range cases {
 		got, err := Percentage(tc.salary, tc.bps)
