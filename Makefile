@@ -1,5 +1,9 @@
 -include .env
 export TEST_DATABASE_URL
+# make reads .env but only passes on what is exported, so name the variables
+# the live sandbox checks need.
+export MONNIFY_BASE_URL MONNIFY_API_KEY MONNIFY_SECRET_KEY MONNIFY_SOURCE_ACCOUNT MONNIFY_CONTRACT_CODE
+export LIVE_TRANSFER LIVE_ENQUIRY_ACCOUNT LIVE_ENQUIRY_BANK LIVE_BVN
 
 .PHONY: check-db migrate sqlc test live fmt-check
 
@@ -18,7 +22,7 @@ fmt-check:
 
 test: check-db
 	go vet ./...
-	go test -count=1 ./...
+	go test -count=1 -timeout 30m ./...
 
 # Calls the real Monnify SANDBOX with the keys in .env and logs what it answers.
 # Add LIVE_TRANSFER=yes to also send a 10 naira sandbox transfer.
