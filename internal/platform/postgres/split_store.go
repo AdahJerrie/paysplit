@@ -74,6 +74,69 @@ func (t *splitTx) WalletAccount(ctx context.Context, userID, walletID string) (s
 	return id, nil
 }
 
+// LockUser serialises balance runs of one user until the transaction ends.
+func (t *splitTx) LockUser(ctx context.Context, userID string) error {
+	if _, err := t.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('balance-run:' || $1::text, 0))`, userID); err != nil {
+		return fmt.Errorf("lock user %s: %w", userID, err)
+	}
+	return nil
+}
+
+func (t *splitTx) SalaryBalance(ctx context.Context, accountID string) (money.Kobo, error) {
+	var n int64
+	err := t.tx.QueryRow(ctx, `SELECT (COALESCE(sum(amount_kobo) FILTER (WHERE direction = 'credit'), 0)
+		- COALESCE(sum(amount_kobo) FILTER (WHERE direction = 'debit'), 0))::bigint
+		FROM postings WHERE account_id = $1::uuid`, accountID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("salary balance of account %s: %w", accountID, err)
+	}
+	return money.Kobo(n), nil
+}
+
+// BeneficiaryOutflow sums the beneficiary lines of the last 24 hours that
+// still hold money. The database clock is used on purpose: created_at is set
+// by the same clock.
+func (t *splitTx) BeneficiaryOutflow(ctx context.Context, userID string) (money.Kobo, error) {
+	var n int64
+	err := t.tx.QueryRow(ctx, `SELECT COALESCE(SUM(l.requested_kobo), 0)::bigint
+		FROM execution_lines l
+		JOIN split_executions e ON e.id = l.execution_id
+		JOIN salary_credits c ON c.id = e.salary_credit_id
+		WHERE c.user_id = $1::uuid AND l.destination_type = 'beneficiary'
+		  AND l.status IN ('pending', 'successful')
+		  AND l.created_at >= now() - interval '24 hours'`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("sum beneficiary outflow of %s: %w", userID, err)
+	}
+	return money.Kobo(n), nil
+}
+
+func (t *splitTx) UnsplitCredits(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := t.tx.QueryRow(ctx, `SELECT count(*) FROM salary_credits c
+		LEFT JOIN split_executions e ON e.salary_credit_id = c.id
+		WHERE c.user_id = $1::uuid AND e.id IS NULL`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count unsplit credits of %s: %w", userID, err)
+	}
+	return n, nil
+}
+
+func (t *splitTx) InsertBalanceCredit(ctx context.Context, userID string, amount money.Kobo, at time.Time) (string, error) {
+	var run string
+	if err := t.tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&run); err != nil {
+		return "", fmt.Errorf("new balance run id: %w", err)
+	}
+	row, err := t.q.InsertSalaryCreditIfNew(ctx, sqlcgen.InsertSalaryCreditIfNewParams{
+		UserID: userID, Provider: split.BalanceProvider, ProviderReference: split.BalanceRefPrefix + run,
+		AmountKobo: int64(amount), SettledAt: timestamptz(&at),
+	})
+	if err != nil {
+		return "", fmt.Errorf("insert balance credit: %w", err)
+	}
+	return row.ID, nil
+}
+
 func (t *splitTx) InsertExecution(ctx context.Context, e split.NewExecution) (string, error) {
 	row, err := t.q.InsertExecution(ctx, sqlcgen.InsertExecutionParams{
 		SalaryCreditID: e.CreditID,
