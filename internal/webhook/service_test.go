@@ -355,7 +355,7 @@ func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 			t.Fatalf("%+v %v journals %d->%d", res, err, journals, len(e.db.Journals))
 		}
 	})
-	t.Run("conflicting answer is an error, not an overwrite", func(t *testing.T) {
+	t.Run("conflicting answer changes no books, raises an issue and is acknowledged", func(t *testing.T) {
 		e := newEnv(t, rules())
 		if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
 			t.Fatal(err)
@@ -363,12 +363,23 @@ func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 		if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
 			t.Fatal(err)
 		}
-		_, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother")))
-		if !errors.Is(err, split.ErrConflictingOutcome) {
-			t.Fatalf("got %v", err)
+		journals := len(e.db.Journals)
+		res, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother")))
+		if err != nil {
+			t.Fatalf("a contradiction must be acknowledged, got %v", err)
 		}
-		if e.db.Inbox["monnify|FAILED_DISBURSEMENT:"+transferRef("mother")].Status != webhook.InboxFailed {
-			t.Fatal("the mismatch must be visible in the inbox")
+		if res.Note == "" || len(e.db.Journals) != journals {
+			t.Fatalf("%+v journals %d->%d", res, journals, len(e.db.Journals))
+		}
+		if e.db.Inbox["monnify|FAILED_DISBURSEMENT:"+transferRef("mother")].Status != webhook.InboxProcessed {
+			t.Fatal("the event is final: retrying it can never change the answer")
+		}
+		if _, ok := e.db.Issues["conflicting_outcome|"+transferRef("mother")]; !ok {
+			t.Fatalf("no reconciliation issue raised: %v", e.db.Issues)
+		}
+		// The same contradiction again (a retry, or a second event id) adds nothing.
+		if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil || len(e.db.Issues) != 1 {
+			t.Fatalf("err %v issues %d", err, len(e.db.Issues))
 		}
 	})
 	t.Run("unknown reference is ignored", func(t *testing.T) {
@@ -470,9 +481,13 @@ func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 			t.Fatalf("%s wrote a journal", ev)
 		}
 	}
-	// A failure after a reversal contradicts it and is refused.
-	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); !errors.Is(err, split.ErrConflictingOutcome) {
+	// A failure after a reversal contradicts it: acknowledged, nothing booked,
+	// an issue raised.
+	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
 		t.Fatalf("got %v", err)
+	}
+	if len(e.db.Journals) != journals+1 || len(e.db.Issues) != 1 {
+		t.Fatalf("journals %d (want %d), issues %d", len(e.db.Journals), journals+1, len(e.db.Issues))
 	}
 }
 
@@ -511,7 +526,7 @@ func TestReversalBeforeSuccessEventIsConfirmThenReverse(t *testing.T) {
 	}
 }
 
-func TestReversalOfAFailedTransferIsRefused(t *testing.T) {
+func TestReversalOfAFailedTransferBooksNothingAndRaisesAnIssue(t *testing.T) {
 	e := newEnv(t, rules())
 	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
 		t.Fatal(err)
@@ -519,11 +534,14 @@ func TestReversalOfAFailedTransferIsRefused(t *testing.T) {
 	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); !errors.Is(err, split.ErrConflictingOutcome) {
+	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); err != nil {
 		t.Fatalf("got %v", err)
 	}
 	if e.db.Balance("salary-1") != 400_000*naira {
 		t.Fatalf("salary %d", e.db.Balance("salary-1"))
+	}
+	if len(e.db.Issues) != 1 {
+		t.Fatalf("issues %d, want 1", len(e.db.Issues))
 	}
 }
 
