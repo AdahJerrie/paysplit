@@ -45,7 +45,7 @@ Passwords need 10 to 128 characters with a letter and a number. Also: `POST /aut
 Restricted actions (activating a rule, creating the salary account) need an approved identity.
 
 ```bash
-# A real BVN lookup, matched against the name registered above.
+# A real BVN lookup, matched against the name registered above. A NIN works the same way: {"nin":"..."}.
 curl -s -b jar -X POST $BASE/kyc/identity -H "$H" -d '{"bvn":"22212345678"}'
 # {"status":"in_progress","identity_check":"passed","next_step":"finish the liveness check",...}
 
@@ -54,7 +54,9 @@ curl -s -b jar -X POST $BASE/kyc/sandbox-approve
 curl -s -b jar $BASE/kyc/status      # "status":"approved"
 ```
 
-The BVN is stored encrypted and is never returned. The test BVN must belong to the name you registered with (Bytid sandbox).
+The BVN or NIN is stored encrypted and is never returned. Send exactly one of `bvn` or `nin`. The test number must belong to the name you registered with (Bytid sandbox). One number belongs to one account: a number another account already holds is a 422 on `id_number`, with no hint of who holds it. A provider outage is a 503, never a rejection.
+
+**Transfer limits.** An approved user can send at most ₦1,000,000 in one transfer to a beneficiary and ₦5,000,000 to beneficiaries in 24 hours (`MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO`; 0 turns a limit off). A beneficiary line over a limit is skipped whole, the rules after it still run, the money stays in the salary account, and the user gets an in-app note and an email saying it was the limit. Wallet allocations are not limited. Unapproved users still cannot send anything.
 
 ## 3. Salary account
 
@@ -71,7 +73,7 @@ Posting again returns the same account (200). This is the number a user gives th
 curl -s -b jar -X POST $BASE/wallets -H "$H" -d '{"name":"Rent","category":"rent","target_kobo":0,"description":""}'
 curl -s -b jar -X POST $BASE/beneficiaries -H "$H" -d '{
   "name":"Mum","category":"family","bank_code":"058","bank_name":"GTBank",
-  "account_number":"0123456789","account_name":"A MUM","narration":"Monthly support"}'
+  "account_number":"0123456789","narration":"Monthly support"}'
 
 # 20% of each salary to the wallet; ₦100,000 to Mum. Rules run in priority order (1 to 10, lowest first).
 curl -s -b jar -X POST $BASE/rules -H "$H" -d '{
@@ -85,7 +87,7 @@ curl -s -b jar -X POST $BASE/rules/RULE_ID/activate     # needs approved KYC
 curl -s -b jar $BASE/wallets                            # balances come from the ledger
 ```
 
-Wallet categories: `savings, emergency, rent, bills, education, travel, investment, other`. Beneficiary categories: `family, personal, rent, utilities, education, bills, other`. Beneficiary account numbers come back masked (`******6789`). `PATCH` replaces a wallet's, beneficiary's or rule's editable fields; `DELETE` answers 204.
+Wallet categories: `savings, emergency, rent, bills, education, travel, investment, other`. Beneficiary categories: `family, personal, rent, utilities, education, bills, other`. Beneficiary account numbers come back masked (`******6789`). The bank is asked who owns the account and its answer is saved as `account_name`; a name you send is ignored. An unknown account is a 422 on `account_number`; if the bank cannot be reached the answer is 503 `name_enquiry_unavailable` and nothing is saved. Changing the bank or account number checks the new account again, needs the number to be sent again, and is refused (409) while a transfer to that beneficiary is in progress. `PATCH` replaces a wallet's, beneficiary's or rule's editable fields; `DELETE` answers 204.
 
 ## 5. History
 
@@ -106,6 +108,8 @@ Wallet categories: `savings, emergency, rent, bills, education, travel, investme
 ## 6b. Run Now
 
 A salary credit is split automatically when it arrives, but not if the user was not yet approved or had no active rules. Those credits show in `/history` as `awaiting_split`. `GET /run-now/preview` shows what the oldest one would become (nothing is recorded). `POST /run-now` with `{"credit_id": "..."}` splits that credit now, recorded as `manual`. It needs approved KYC; a credit that is not yours, or was already split, is a 404; no active rules is a 409.
+
+When no credit is waiting but the salary account still holds money (what the rules left over, or a failed transfer's refund), the preview has `"source": "balance"`, an empty `credit_id` and `amount_kobo` set to that balance. Confirm it with `{"source": "balance", "amount_kobo": <the preview amount>}`. If the balance is no longer that amount (a salary arrived, another run, a transfer came back) nothing is done and the answer is a 409: review again. Percentage rules are of the amount being split, not of an earlier salary. Two confirmations at once split the money once.
 
 ## 7. Notifications
 

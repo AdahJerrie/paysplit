@@ -707,7 +707,7 @@
                 }
               }
             },
-            "description": "Needs approved KYC. The credit must be yours and unsplit; a second call for it is 404. Uses the same split as an automatic run."
+            "description": "Needs approved KYC. Send credit_id to split a waiting credit (yours, unsplit; a second call is 404), or {\"source\": \"balance\", \"amount_kobo\": <amount from the preview>} to split the money left in the salary account (409 if the balance changed). Uses the same split as an automatic run."
           }
         }
       ]
@@ -864,7 +864,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"account_name\": \"A MUM\",\n  \"narration\": \"Monthly support\"\n}",
+              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"narration\": \"Monthly support\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -902,7 +902,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"account_name\": \"A MUM\",\n  \"narration\": \"Monthly support\"\n}",
+              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"family\",\n  \"bank_code\": \"058\",\n  \"bank_name\": \"GTBank\",\n  \"account_number\": \"0123456789\",\n  \"narration\": \"Monthly support\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

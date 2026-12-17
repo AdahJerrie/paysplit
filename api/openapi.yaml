@@ -8,7 +8,12 @@ info:
 
     Sessions are a cookie (paysplit_session) set by POST /auth/login. Bodies are JSON, at most 64 KiB, with no unknown
     fields. Money is integer kobo (`*_kobo`); percentages are basis points (`bps`, 2000 = 20%). Errors are `{"error":
-    "<code>", ...}`.'
+    "<code>", ...}`.
+
+
+    Any endpoint except /health and the webhook can answer 429 `rate_limited` with a `Retry-After` header (120 requests
+    a minute per client, 10 a minute for POST /auth/*, /kyc/* and /salary-account). A browser write from an origin that
+    is not allowed answers 403 `origin_not_allowed`.'
 servers:
 - url: https://paysplit-api-8xpt.onrender.com
   description: Render (free tier, sleeps when idle)
@@ -566,10 +571,14 @@ paths:
     post:
       tags:
       - KYC
-      summary: Check a BVN against the registered name
+      summary: Check a BVN or NIN against the registered name
       operationId: post_kyc_identity
-      description: Needs a verified email. The number is stored encrypted and never returned. A failed or not-found
-        check is a normal 200 answer with the result.
+      description: 'Needs a verified email. Send exactly one of bvn or nin (11 digits); sending both or neither is
+        422. The number is stored encrypted and never returned. A failed or not-found check is a normal 200 answer
+        with the result. One number belongs to one account: if another account already holds it, the answer is 422
+        on id_number ("this number cannot be used for verification"), whoever holds it, and nothing is recorded. If
+        the verification provider cannot be reached the answer is 503 and the user is neither approved nor rejected.'
+
       requestBody:
         required: true
         content:
@@ -578,6 +587,8 @@ paths:
               type: object
               properties:
                 bvn:
+                  type: string
+                nin:
                   type: string
             example:
               bvn: '22212345678'
@@ -1421,10 +1432,12 @@ paths:
     get:
       tags:
       - Run Now
-      summary: Preview splitting the oldest unsplit credit
+      summary: Preview splitting the oldest unsplit credit, or the salary balance left in the account
       operationId: get_run_now_preview
-      description: Needs approved KYC. Records nothing. 404 when no credit is waiting; 409 when there are no active
-        rules.
+      description: Needs approved KYC. Records nothing. While a credit is waiting, `source` is `credit` and the
+        oldest one is previewed. When none waits and the salary account still holds money (leftover remainder, or a
+        failed transfer's refund), `source` is `balance`, `credit_id` is empty and `amount_kobo` is the balance;
+        percentages are of that amount. 404 when there is nothing to split; 409 when there are no active rules.
       responses:
         '200':
           description: OK
@@ -1433,6 +1446,9 @@ paths:
               schema:
                 type: object
                 properties:
+                  source:
+                    type: string
+                    enum: [credit, balance]
                   credit_id:
                     type: string
                   amount_kobo:
@@ -1507,10 +1523,12 @@ paths:
     post:
       tags:
       - Run Now
-      summary: Split a waiting credit now (recorded as manual)
+      summary: Split a waiting credit or the salary balance now (recorded as manual)
       operationId: post_run_now
-      description: Needs approved KYC. The credit must be yours and unsplit; a second call for it is 404. Uses the
-        same split as an automatic run.
+      description: Needs approved KYC. Send `credit_id` to split a waiting credit; it must be yours and unsplit, and
+        a second call for it is 404. Send `source` `balance` with the `amount_kobo` shown in the preview to split the
+        money left in the salary account; if the balance is no longer that amount nothing is done and the answer is
+        409, so review again. Two calls at once split the money once. Uses the same split as an automatic run.
       requestBody:
         required: true
         content:
@@ -1520,6 +1538,11 @@ paths:
               properties:
                 credit_id:
                   type: string
+                source:
+                  type: string
+                  enum: [balance]
+                amount_kobo:
+                  type: integer
             example:
               credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
       responses:
@@ -1538,6 +1561,9 @@ paths:
                     type: string
                   source:
                     type: string
+                  funds:
+                    type: string
+                    enum: [credit, balance]
                   remainder_kobo:
                     type: integer
                   lines:
@@ -1877,7 +1903,9 @@ paths:
       summary: Add a beneficiary
       operationId: post_beneficiaries
       description: 'Categories: family, personal, rent, utilities, education, bills, other. The account number is
-        stored encrypted.'
+        stored encrypted. The bank is asked who owns the account and the name it returns is saved as account_name in
+        the response; an account_name in the request is ignored. 422 on account_number: no such account at that bank.
+        503 name_enquiry_unavailable (with Retry-After): the bank could not be asked, nothing was saved.'
       requestBody:
         required: true
         content:
@@ -1895,8 +1923,6 @@ paths:
                   type: string
                 account_number:
                   type: string
-                account_name:
-                  type: string
                 narration:
                   type: string
             example:
@@ -1905,7 +1931,6 @@ paths:
               bank_code: 058
               bank_name: GTBank
               account_number: 0123456789
-              account_name: A MUM
               narration: Monthly support
       responses:
         '201':
@@ -1991,8 +2016,6 @@ paths:
                   type: string
                 account_number:
                   type: string
-                account_name:
-                  type: string
                 narration:
                   type: string
             example:
@@ -2001,7 +2024,6 @@ paths:
               bank_code: 058
               bank_name: GTBank
               account_number: 0123456789
-              account_name: A MUM
               narration: Monthly support
       responses:
         '200':
