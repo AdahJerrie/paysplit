@@ -14,7 +14,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 ## 2. Key Features
 
 - **Accounts:** register, email verification, sign in with a revocable server-side session (HttpOnly cookie), password reset that ends every session.
-- **Identity (KYC):** real BVN check against the registered name (Bytid sandbox); the BVN is stored encrypted and never returned. Restricted actions are refused until KYC is approved.
+- **Identity (KYC):** real BVN or NIN check against the registered name (Bytid sandbox); the number is stored encrypted and never returned, and one number can verify only one account. Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
 - **Salary account:** a reserved bank account per user (Monnify), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
 - **Money in:** signed Monnify webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
@@ -76,8 +76,12 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `MONNIFY_CONTRACT_CODE` | no | needed to create salary accounts; without it `/salary-account` is off |
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
+| `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | no | transfer limits for approved users, in kobo: default 100000000 (₦1m) per transfer and 500000000 (₦5m) per 24 hours; `0` turns one off |
 | `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused at start-up unless Monnify is a sandbox |
 | `RESEND_API_KEY`, `EMAIL_FROM`, `APP_BASE_URL` | all or none | email; without them emails wait in the outbox |
+| `ALLOWED_ORIGINS` | no | browser apps allowed to call the API, exact origins separated by commas (`https://app.example.com`); empty means no CORS headers |
+| `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | no | per-client limits: 120 a minute in general and 10 a minute for `POST /auth/*`, `POST /kyc/*` and `POST /salary-account`; `0` turns one off. `/health` and the webhook are never limited |
+| `TRUST_PROXY_HOPS` | no | how many proxies in front append to `X-Forwarded-For`; default `0` (the socket address is the client). **Behind Render set this**, or every user shares one limit; see `docs/DEPLOYMENT.md` |
 | `PORT` | no | default 8080 (Render sets it) |
 | `COOKIE_SECURE` | no | `false` only for local plain http |
 | `TEST_DATABASE_URL` | tests | a throwaway database, **never** the one the app uses |
@@ -126,13 +130,18 @@ Render (one web service) + Neon Postgres, defined in [`render.yaml`](render.yaml
 
 ```bash
 make migrate test     # go vet + the whole suite; database tests need TEST_DATABASE_URL
+make fmt-check        # fails and lists any file that is not gofmt-clean
 ```
+
+CI runs the format check, `go vet` and `go test -race` on every push and pull request.
 
 - **Pure logic** (money, allocation, validation): table-driven tests, including the ₦600,000 split and shortfall cases.
 - **Database behaviour** (balance trigger, unique constraints, inbox and outbox idempotency, concurrency, insert-only history): integration tests on real Postgres.
 - **HTTP:** handler tests for cookies, ownership, KYC refusals, error mapping and strict bodies.
 - **Adapters:** Monnify, Bytid and Resend against local fake servers (including error classification and "no personal data in errors").
 - **CI** (GitHub Actions) runs everything on Postgres 16 for every push.
+
+**Live sandbox proof.** `make live` calls the real Monnify sandbox with the keys in `.env` (login, name enquiry, a reserved account, and with `LIVE_TRANSFER=yes` a ₦10 sandbox transfer) and logs what Monnify answered. It refuses any base URL that is not a sandbox. Everything else in the suite uses fakes, so these tests are the only ones that show what Monnify really does; the output is kept in `docs/SANDBOX_PROOF.md` once run.
 
 The integration tests truncate tables and the suite is run against a database the tests own. Point `TEST_DATABASE_URL` at a local or throwaway database, never the one the app uses.
 
@@ -151,7 +160,7 @@ The integration tests truncate tables and the suite is run against a database th
 Honest status, so nothing surprises you:
 
 - **Sandbox only.** Monnify transfers stay `PENDING_AUTHORIZATION` because the sandbox keeps an OTP on; a payout needs approval in the Monnify dashboard before the success webhook arrives.
-- **Liveness is a stand-in.** The BVN check is real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
+- **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
 - **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
 - **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
 - **Not built:** PDF statements, name enquiry on beneficiary save, admin endpoints, IP rate limits, CORS, the real Bytid liveness session and webhook.

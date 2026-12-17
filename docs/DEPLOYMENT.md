@@ -15,10 +15,23 @@ One Render web service runs everything (API, transfer worker, email worker, reco
 | `FIELD_ENCRYPTION_KEY` | `openssl rand -base64 32`. Keep a copy somewhere safe: if it is lost, stored beneficiary account numbers cannot be read. |
 | `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_CONTRACT_CODE`, `MONNIFY_SOURCE_ACCOUNT` | Monnify sandbox dashboard |
 | `BYTID_API_KEY` | Bytid dashboard (test key). Optional; without it the `/kyc` endpoints are off. |
+| `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | Optional. Transfer limits per transfer and per 24 hours, in kobo (defaults ₦1m and ₦5m; `0` = off). |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend dashboard. `EMAIL_FROM` looks like `PaySplit <noreply@yourdomain>`. Without a verified domain Resend only delivers to your own address. |
+| `ALLOWED_ORIGINS` | Optional. The web app's exact origin, e.g. `https://app.example.com` (comma-separated for more). Without it the API sends no CORS headers. The session cookie is `SameSite=Lax`, so the web app must be on the same site as the API (a subdomain of one domain); a different site cannot send the cookie. |
+| `TRUST_PROXY_HOPS` | Set this on Render, see "Rate limits behind Render" below. |
+| `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | Optional. Per-client limits, defaults 120 and 10 a minute; `0` = off. |
 | `APP_BASE_URL` | The web app's address, no trailing slash. With no web app yet, use the API's own URL. |
 
 Never commit any of these. `.env` is git-ignored; on Render they live in the dashboard.
+
+### Rate limits behind Render
+
+The limiter counts requests per client address. Render sits in front of the service, so the socket address is Render's proxy, not the user: with `TRUST_PROXY_HOPS` unset, **every user shares one bucket** (10 logins a minute for everybody). Render appends the address it saw to `X-Forwarded-For` and does not clear what the client sent, so the header can only be trusted from the right-hand end. Set `TRUST_PROXY_HOPS` to the number of proxies Render puts in front of you. This has not been confirmed against the live service: try `1`, then check it:
+
+1. Send 11 wrong logins quickly from your own connection, then look at the Render log line `rate limited` and its `client` field.
+2. If `client` is your own public address, the setting is right. If it is a Render or Cloudflare address, raise it by one and repeat. Wait a minute between tries.
+
+Never set it higher than the real number: a too-high value reads an address the client wrote.
 
 ## 3. Create the service
 
@@ -69,4 +82,6 @@ For the demo, set `BYTID_API_KEY` and `MONNIFY_CONTRACT_CODE`, and leave `KYC_SA
 | Service exits at start with `configuration: ...` | The message lists each missing or malformed variable by name (never by value). |
 | `/auth/login` returns 403 `email_not_verified` | The user has not used the emailed link yet, or email is not configured so the message is still waiting in the outbox. |
 | No emails arrive | Email variables unset (check the start-up warning in the log), sender domain not verified in Resend, or recipient is not your own address. |
+| Everyone gets 429 `rate_limited` | `TRUST_PROXY_HOPS` is unset, so all users share one bucket. See "Rate limits behind Render". |
+| A browser app gets 403 `origin_not_allowed` or a CORS error | The app's origin is not in `ALLOWED_ORIGINS` (exact match, no trailing slash). |
 | Webhooks return 401 | Wrong `MONNIFY_SECRET_KEY`, or the request did not come from Monnify. |

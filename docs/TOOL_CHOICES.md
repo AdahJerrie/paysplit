@@ -19,7 +19,7 @@ Every tool is free and runs in a sandbox. No real money moves.
 - **Does:** BVN and NIN lookup, face match, liveness, one REST API.
 - **Why:** its sandbox is free and open from sign-up. Prembly needed business email and details, and Dojah did not respond.
 - **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
-- **Built and used:** the BVN lookup (`POST /v1/identity/bvn`), passing only when Bytid says `verified` and both the first and last name match.
+- **Built and used:** the BVN lookup (`POST /v1/identity/bvn`) and the NIN lookup (`POST /v1/identity/nin`, built from Bytid's published docs and a fake server, not yet run against the sandbox), passing only when Bytid says `verified` and both the first and last name match. Bytid's `failed` status means its registry was unreachable, so it is treated as an outage, never as a rejection.
 - **Port:** hidden behind the `kyc.Provider` interface, so the vendor can change without touching core code.
 - **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it against a non-sandbox Monnify.
 - **Cost:** free sandbox.
