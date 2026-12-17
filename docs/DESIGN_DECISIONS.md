@@ -82,7 +82,7 @@
 - **Extends:** decisions 1 to 4.
 
 ## ADR-003: CI and testing strategy
-- **Decision:** GitHub Actions starts a PostgreSQL 16 service container, runs `make migrate` (goose) and then `make test` (`go vet` and `go test -count=1 ./...`) on every push and pull request to `main`. Database tests read `TEST_DATABASE_URL` and skip locally when it is unset, but fail when `CI` is set. Pure packages (`money`, `allocation`, `ledger`, `kyc`) use table-driven tests with no database. Before Phase 4, the same migrations and tests were also run by hand against a Neon test database, which is a separate manual check and not part of CI.
+- **Decision:** GitHub Actions starts a PostgreSQL 16 service container, runs `make migrate` (goose) and then, in order, `make fmt-check` (every Go file gofmt-clean), `go vet ./...` and `go test -race -count=1 ./...` (the race detector is on, since the outbox, sweeps and per-user locks are concurrent) on every push and pull request to `main`. Database tests read `TEST_DATABASE_URL` and skip locally when it is unset, but fail when `CI` is set. Pure packages (`money`, `allocation`, `ledger`, `kyc`) use table-driven tests with no database. Before Phase 4, the same migrations and tests were also run by hand against a Neon test database, which is a separate manual check and not part of CI.
 - **Why:** a fresh, isolated database on every run proves the migrations work from scratch, and a missing database in CI cannot hide as a silent skip. Real Postgres is needed because the balance trigger and unique constraints are the thing under test.
 - **Refused:** mocking the database for ledger tests; pointing CI at the shared Neon database (rows in an insert-only ledger can never be cleaned up); Docker for local development (deferred, see decision 5).
 - **Requirement:** MASTER_PLAN §1 Local/CI; project rule 5 (mandatory Go testing).
@@ -402,3 +402,69 @@
 - **Refused:** a raw table dump (would include secrets and other users' references); exporting full account numbers; partial exports without a flag.
 - **Assumptions to confirm:** the caps; JSON only (no CSV or PDF); no per-user rate limit yet (the global rate limit applies).
 - **Not built:** account deletion, a scheduled or emailed export.
+
+## ADR-028: A provider answer that contradicts a final line is acknowledged and raised, not retried
+
+- **Decision:**
+  1. **What counts.** A disbursement webhook whose outcome contradicts the line's final status (for example `SUCCESSFUL_DISBURSEMENT` after the line failed and the salary was handed back, or `FAILED_DISBURSEMENT` after a reversal).
+  2. **What happens.** In the event's own transaction: nothing is booked (the check runs before any posting), one `reconciliation_issues` row of kind `conflicting_outcome` is recorded for the transfer reference and line, and the inbox row is finished as `processed`. The webhook answers 200.
+  3. **Why not an error.** Returning 500 rolled the event back, so the provider retried a message whose answer can never change, and nothing told a person. The outbox worker and the reconciliation sweep already treated the same contradiction as a permanent, reportable condition; the webhook path now matches them (same kind and reference, so one issue however it is found).
+  4. **The books keep the history.** If the provider says it paid after we refunded the salary, the refund stands and a person decides. The system never reverses a refund by itself.
+- **Refused:** retrying until the provider stops; marking the inbox row `failed` (it is final and a retry changes nothing); posting a compensating journal automatically.
+- **Not built:** a way to read or resolve issues (no admin area yet). Until then the rows are readable in the database only.
+
+## ADR-029: Run Now can split the salary balance that earlier splits left behind
+
+- **Decision:**
+  1. **The gap.** Run Now only handled a credit with no execution. After a credit was split once, a leftover remainder or the refund of a failed transfer could never be split again, though FR-18 says Run Now evaluates eligible, unallocated salary funds currently available.
+  2. **Order.** A credit that is still waiting is always split first, with percentages of that payment. Only when none waits does Run Now offer the salary account balance (`source: balance`).
+  3. **A balance run is a re-offered credit.** It writes a `salary_credits` row (provider `paysplit`, reference `balance:<uuid>`, amount = the balance) and no pay-in journal, because the money is already in the salary account. The ordinary split runs on that row, so the one-execution-per-credit rule, line keys, transfer references, settlement, history and receipts all work unchanged. Every run has its own funds record (traceable, FR-18 and section 9.4).
+  4. **Not income.** The salary-received rows of `/transactions` and the last-salary figure leave `paysplit` credits out, so a balance run never counts as salary.
+  5. **Percentages** are of the amount being split (the balance), as the user sees in the preview.
+  6. **No double allocation.** Confirm sends the amount the user reviewed. In one transaction the run takes a per-user advisory lock, checks that no credit waits, reads the salary balance from the ledger and compares it. A different balance means nothing is done and a 409 asks the user to review again. Two confirmations at once split the money once (test `TestConcurrentBalanceRunsAllocateTheMoneyOnce`; without the lock 2 to 4 of 4 succeed).
+- **Refused:** an automatic sweep of leftover balance (v1 excludes remainder auto-sweep; the user chooses); splitting the balance while a credit waits; splitting by the previewed lines instead of re-checking funds.
+- **Assumption to confirm:** the whole salary balance is eligible. A user who keeps money in the salary account on purpose can decline at the preview.
+- **Not built:** choosing a part of the balance; a salary-account-to-wallet transfer (FR-11) is a separate feature.
+
+## ADR-030: A beneficiary's account name comes from the bank, never from the client
+
+- **Decision:**
+  1. **Source of the name.** Creating a beneficiary, or changing its bank or account number, calls the provider's name enquiry (Monnify `GET /api/v1/disbursements/account/validate`). The name it returns, with spaces collapsed, is the only value stored as `account_name`. A name in the request body is dropped.
+  2. **Port.** `payment.AccountResolver.ResolveAccount`, implemented by the Monnify client. `catalog.Service.Names` is required; without it nothing is saved.
+  3. **Two kinds of failure.** `payment.ErrAccountNotFound` (Monnify answered 400, 404 or 422 to a request it understood) becomes a 422 on `account_number`. Every other failure (timeout, 401, 429, 5xx, unreadable or mismatched answer, no name) is `catalog.ErrNameEnquiryUnavailable`, a 503 with `Retry-After`, and nothing is saved. An outage is never reported as "no such account".
+  4. **No network call inside a transaction.** Update reads and authorises, asks the bank, then writes in a second transaction that re-checks ownership.
+  5. **Bank change needs the number.** The stored number is never sent back to the client, so changing only the bank code is refused with an `account_number` error.
+  6. **Pending transfers.** Changing the account is refused (409) while a transfer to the beneficiary is in progress, so a payout in flight cannot be pointed somewhere else. Renaming and narration edits stay allowed.
+- **Why:** a transfer pays whatever name is stored (FR-10: name from a fresh enquiry). A client-supplied name let anyone save an invented bank code, number and name that only failed at payout time.
+- **Refused:** trusting the client's name and checking it later; saving when the enquiry fails and verifying lazily; comparing the client's name to the bank's (it would still store client input).
+- **Assumptions to confirm:** Monnify's validate endpoint is available in the sandbox and live account. Its response shape and 4xx behaviour come from Monnify's published documentation and a fake server, not from a live call (that is fix 7).
+- **Not built:** re-checking existing beneficiaries; matching the bank name to the bank code (`bank_name` is still a label from the client).
+
+## ADR-031: NIN, one number per account, and transfer limits for approved users
+
+- **Decision:**
+  1. **NIN.** `POST /kyc/identity` takes exactly one of `bvn` or `nin` (both or neither is 422). The Bytid adapter calls `/identity/nin` for a NIN with the same body and the same pass rule (verified and both names match). The stored type travels with the encrypted number, so the salary account is created with `nin` (Monnify takes a BVN, a NIN or both) when that is what was verified.
+  2. **Outage is not a rejection.** Bytid documents `status: failed` as "the registry was unreachable, not charged". The adapter used to read it as a failed check and would have rejected the user. It is now `kyc.ErrUnavailable` (503, status unchanged).
+  3. **One number, one account.** `kyc_identifiers.id_hash` holds `HMAC-SHA256(derived key, "kyc.id-index:<type>" || number)` (`secret.Cipher.Blind`), with a partial unique index on `(id_type, id_hash)`. The number stays encrypted; the hash only answers "seen before?". The key is derived from `FIELD_ENCRYPTION_KEY`, so a leaked table cannot be brute-forced over the 11-digit space without the key.
+  4. **Order of checks.** The vendor is asked first. Only a number that passes with matching names reaches the duplicate check, so the endpoint is no lookup service for random numbers. A duplicate is `ErrIdentifierInUse` (422 on `id_number`, same words whoever holds it), is audited as `kyc_result_recorded` with `check: duplicate`, records no step, and stores nothing. The unique index is the final word when two requests race.
+  5. **Limits.** Approved users may send at most `MAX_TRANSFER_KOBO` (default ₦1,000,000) per beneficiary transfer and `MAX_DAILY_TRANSFER_KOBO` (default ₦5,000,000) to beneficiaries in 24 hours; `0` turns one off. Wallet allocations are inside PaySplit and are not limited. The pure engine (`allocation.ExecuteWithLimits`) skips a beneficiary line whole when it would pass a limit, like a shortfall, and later rules still run; short funds are decided first.
+  6. **What counts toward the day.** Beneficiary lines created in the last 24 hours that are `pending` or `successful`, read inside the split transaction on the database clock. Failed, reversed and skipped lines gave the money back or never took it. The user lock (`LockUser`, the same lock balance runs use) is taken first, so salaries of one user landing together cannot both see the same room.
+  7. **Stored shape.** A limit skip reuses the status `skipped_insufficient_funds`, with `available_kobo` set to the room the limit left. The user is told it was the limit: the notification title and body and the email carry the reason.
+- **Why:** PRD asks for BVN or NIN and tiers for verified users; the evaluation found neither, nor any guard against one person opening many accounts.
+- **Refused:** storing the number in plain text to compare it; a hash without a key; checking duplicates before asking the vendor; rejecting on `failed`; limiting wallets.
+- **Not built:** (a) a separate stored line status for a limit skip (the reason is in the message, not in the row; a later migration can add it); (b) hashes for identifiers saved before migration 00013 (they are not covered, and cannot be back-filled without the plaintext); (c) the same person using their BVN on one account and their NIN on another (the two numbers are not linked without the vendor's record); (d) real liveness: Bytid's liveness sandbox is unproven, so the audited sandbox shortcut stays and the README says so; (e) limits that differ per user or per tier above "approved".
+- **Assumptions to confirm:** the default amounts; Bytid's NIN endpoint (taken from its published docs, not run live); Monnify's `nin` field on reserved accounts (taken from its V2 docs).
+
+## ADR-032: Edge protections: rate limits, CORS and a cross-site write check
+
+- **Decision:**
+  1. **Where.** `httpapi.Edge` wraps the router, so everything below applies to all routes and a 429 or 403 still carries the CORS headers. The zero value changes nothing, which keeps every older handler test as it was.
+  2. **Rate limit.** A token bucket per client and per class, in process memory. General: `RATE_LIMIT_PER_MIN` (default 120). Strict: `AUTH_RATE_LIMIT_PER_MIN` (default 10) for `POST /auth/*` except logout, `POST /kyc/*` and `POST /salary-account`, the calls that guess passwords and tokens, send email, or cost a paid lookup. `0` turns one off. `/health` and `/webhooks/*` are never limited (the platform polls the first; the second is signed and Monnify retries on failure). The answer is 429 `rate_limited` with `Retry-After`.
+  3. **Who the client is.** The socket address, unless `TRUST_PROXY_HOPS=n` is set: then the entry n places from the right of `X-Forwarded-For`. The left of that header is written by the client and is never read. IPv6 clients are grouped by `/64`, since one customer holds a whole `/64`.
+  4. **Memory.** Idle buckets are dropped after 10 minutes. At 100,000 buckets with none idle the table is reset (everyone briefly gets a fresh bucket) rather than grown without bound or made to refuse users.
+  5. **CORS.** `ALLOWED_ORIGINS` is an exact-match list (scheme and host, no path, no `*`). A listed origin gets the origin echoed back, `Access-Control-Allow-Credentials: true`, `Vary: Origin`, and a 204 preflight for `GET, POST, PUT, PATCH, DELETE` and `Content-Type`. An unlisted origin gets no CORS headers.
+  6. **Cross-site writes.** Whatever the list says, a non-read request that carries an `Origin` that is neither listed nor the API's own host is refused with 403 `origin_not_allowed`. Requests with no `Origin` (curl, server to server) are untouched. This is the second guard behind `SameSite=Lax` on the session cookie.
+- **Why:** the evaluation found no rate limit at all (password and token guessing, mail and paid KYC calls unmetered) and no CORS, so no browser app could work.
+- **Refused:** trusting the first `X-Forwarded-For` entry (Render appends to what the client sent, so it can be forged); limiting by user id before login (it does not stop guessing); a database-backed limiter (a write on every request, for a single instance); `Access-Control-Allow-Origin: *` (cannot be combined with cookies).
+- **Not built:** (a) a limit shared across several instances; the counters live in one process, so with N instances the real limit is N times higher, and a restart resets them; (b) per-account lockout after repeated failed logins; (c) `SameSite=None` for a web app on a different site; the cookie is Lax, so the app must share a site with the API.
+- **Assumptions to confirm:** how many proxies Render puts in front of the service (see `docs/DEPLOYMENT.md`; the setting is chosen by checking the log, not assumed); the default numbers.
