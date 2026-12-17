@@ -14,6 +14,7 @@ import (
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
 	"paysplit/internal/money"
+	"paysplit/internal/payment"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/secret"
@@ -37,7 +38,7 @@ func newCatFixture(t *testing.T) catFixture {
 	auditor := access.StoreAuditor{Store: f.st}
 	return catFixture{kycFixture: f, cipher: c,
 		svc: &catalog.Service{Store: postgres.NewCatalogStore(f.pool), Cipher: c,
-			Guard: access.Guard{KYC: f.tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor}},
+			Guard: access.Guard{KYC: f.tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor}, Names: bankNames{}},
 		resolver: postgres.NewBeneficiaryResolver(f.pool, c), rules: postgres.NewActiveRulesSource(f.pool)}
 }
 
@@ -315,4 +316,14 @@ func TestCatalogTablesRefuseWhatTheyShould(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, tests[5].sql, tests[5].args...); err == nil {
 		t.Fatal("a deleted row must stay deleted")
 	}
+}
+
+// bankNames is a name enquiry that knows one account.
+type bankNames struct{}
+
+func (bankNames) ResolveAccount(_ context.Context, bank, number string) (string, error) {
+	if bank == "058" && number == "0123456789" {
+		return "ADA OBI", nil
+	}
+	return "", payment.ErrAccountNotFound
 }

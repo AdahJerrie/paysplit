@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -440,5 +441,23 @@ func TestRoutesExistOnlyWhenTheirServicesAreWired(t *testing.T) {
 		if rec.Code != 404 {
 			t.Errorf("%s = %d without services", p, rec.Code)
 		}
+	}
+}
+
+func TestNameEnquiryOutageIs503AndNotACreated(t *testing.T) {
+	r := newRig(true)
+	r.cat.err = fmt.Errorf("%w: boom", catalog.ErrNameEnquiryUnavailable)
+	body := `{"name":"Mum","category":"family","bank_code":"058","bank_name":"GTBank","account_number":"0123456789"}`
+	rec := r.call("POST", "/beneficiaries", body, true)
+	if rec.Code != 503 || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "name_enquiry_unavailable") || strings.Contains(rec.Body.String(), "boom") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestBeneficiaryBodyNoLongerNeedsAnAccountName(t *testing.T) {
+	r := newRig(true)
+	body := `{"name":"Mum","category":"family","bank_code":"058","bank_name":"GTBank","account_number":"0123456789"}`
+	if rec := r.call("POST", "/beneficiaries", body, true); rec.Code >= 300 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
