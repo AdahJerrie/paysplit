@@ -20,7 +20,16 @@ var (
 	// went out and came back. What that does to the books is a decision for
 	// reconciliation, never something an adapter or a retry loop may settle.
 	ErrReversed = errors.New("provider reversed the transfer")
+	// ErrAccountNotFound means the provider says no such account exists at that
+	// bank. Any other error from ResolveAccount means the answer is unknown.
+	ErrAccountNotFound = errors.New("no such bank account")
 )
+
+// AccountResolver is the provider's name enquiry: it returns the name the bank
+// holds for an account. That name, and only that name, goes into a transfer.
+type AccountResolver interface {
+	ResolveAccount(ctx context.Context, bankCode, accountNumber string) (accountName string, err error)
+}
 
 // State is what the provider says about one transfer.
 type State string

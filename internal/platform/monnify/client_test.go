@@ -35,6 +35,8 @@ type fake struct {
 	// transfer and status produce the reply: HTTP status and raw body.
 	transfer func(body []byte) (int, string)
 	status   func(ref string) (int, string)
+	// validate answers the name enquiry: query values in, status and body out.
+	validate func(account, bank string) (int, string)
 	last     []byte // last transfer body
 	calls    int    // transfer + status calls
 	authSeen []string
@@ -72,6 +74,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(f.transfer(f.last))
 		case r.URL.Path == "/api/v2/disbursements/single/summary" && r.Method == http.MethodGet:
 			reply(f.status(r.URL.Query().Get("reference")))
+		case r.URL.Path == "/api/v1/disbursements/account/validate" && r.Method == http.MethodGet:
+			q := r.URL.Query()
+			reply(f.validate(q.Get("accountNumber"), q.Get("bankCode")))
 		default:
 			reply(404, ``)
 		}
@@ -486,5 +491,83 @@ func TestConcurrentCallsShareOneLogin(t *testing.T) {
 	wg.Wait()
 	if f.logins != 1 {
 		t.Fatalf("%d logins for 20 concurrent calls", f.logins)
+	}
+}
+
+func TestResolveAccountReturnsTheBanksName(t *testing.T) {
+	f := &fake{validate: func(a, b string) (int, string) {
+		return 200, ok(`{"accountNumber":"` + a + `","accountName":"  ADA   OBI ","bankCode":"` + b + `"}`)
+	}}
+	c, _ := setup(t, f, nil)
+	name, err := c.ResolveAccount(context.Background(), "058", acctNo)
+	if err != nil || name != "ADA OBI" {
+		t.Fatalf("%q %v", name, err)
+	}
+}
+
+func TestResolveAccountSendsAnEscapedQuery(t *testing.T) {
+	var a, b string
+	f := &fake{validate: func(acc, bank string) (int, string) {
+		a, b = acc, bank
+		return 200, ok(`{"accountNumber":"` + acc + `","accountName":"X","bankCode":"` + bank + `"}`)
+	}}
+	c, _ := setup(t, f, nil)
+	_, _ = c.ResolveAccount(context.Background(), "05&8", "01 23")
+	if a != "01 23" || b != "05&8" {
+		t.Fatalf("server saw %q %q", a, b)
+	}
+}
+
+func TestResolveAccountOutcomes(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		notFound bool
+		wantErr  bool
+	}{
+		{"bad account", 400, code("99"), true, true},
+		{"not found", 404, code("D01"), true, true},
+		{"unprocessable", 422, code("99"), true, true},
+		{"server error", 500, ``, false, true},
+		{"rate limited", 429, ``, false, true},
+		{"gateway", 502, `<html>`, false, true},
+		{"ok but not code 0", 200, code("99"), false, true},
+		{"ok without a name", 200, ok(`{"accountNumber":"` + acctNo + `","accountName":"","bankCode":"058"}`), false, true},
+		{"unreadable body", 200, ok(`"oops"`), false, true},
+		{"answer for another account", 200, ok(`{"accountNumber":"9999999999","accountName":"X","bankCode":"058"}`), false, true},
+		{"answer for another bank", 200, ok(`{"accountNumber":"` + acctNo + `","accountName":"X","bankCode":"044"}`), false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{validate: func(string, string) (int, string) { return tc.status, tc.body }}
+			c, _ := setup(t, f, nil)
+			_, err := c.ResolveAccount(context.Background(), "058", acctNo)
+			if (err != nil) != tc.wantErr || errors.Is(err, payment.ErrAccountNotFound) != tc.notFound {
+				t.Fatalf("err=%v notFound=%v", err, tc.notFound)
+			}
+			if err != nil && strings.Contains(err.Error(), acctNo) {
+				t.Fatalf("the account number must not appear in errors: %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveAccountTimeoutIsNotAMissingAccount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	f := &fake{validate: func(string, string) (int, string) { time.Sleep(200 * time.Millisecond); return 200, ok(`{}`) }}
+	c, _ := setup(t, f, nil)
+	if _, err := c.ResolveAccount(ctx, "058", acctNo); err == nil || errors.Is(err, payment.ErrAccountNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestResolveAccountRequiresBothValues(t *testing.T) {
+	c, _ := setup(t, &fake{}, nil)
+	for _, in := range [][2]string{{"", acctNo}, {"058", ""}} {
+		if _, err := c.ResolveAccount(context.Background(), in[0], in[1]); err == nil || errors.Is(err, payment.ErrAccountNotFound) {
+			t.Fatalf("%v", err)
+		}
 	}
 }
