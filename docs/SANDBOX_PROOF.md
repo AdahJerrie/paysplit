@@ -25,3 +25,15 @@ Next run: with `fix8c` applied, the output prints `Monnify says: "..."` for each
 | Transfer completes | not run, and blocked while Monnify's payout OTP is on | |
 
 Next run: apply `fix8e`, then `make live`.
+
+## Run 3, 2026-12-18 (fix8e applied)
+
+| Check | Result | What it means |
+|---|---|---|
+| Login and unknown reference | **pass** | |
+| Name enquiry | **pass**: account 0068687503, bank 232 resolved to "DAMILARE SAMUEL OGUNNAIKE"; a made-up account answered HTTP 404, code `99`, "Invalid account details supplied" | v2 path, request and reply shape proven for a good account. The wrong-number answer is now recognised (ADR-033) |
+| Reserved account | **pass**: account 2105945339 at Sterling (232); a repeated reference returned the same account | creation and the repeat-reference path proven **without a BVN or NIN**. Sending `bvn` or `nin` is **not** proven (run with `LIVE_BVN`) |
+| Transfer request | **pass**: accepted, state pending, detail `PENDING_AUTHORIZATION`; the status lookup returned the same | the request, the verified name and the reference are accepted by Monnify |
+| Transfer completes | **not proven**: waiting on Monnify's payout OTP | the one remaining gap in the money-out path |
+
+Still unproven against the real services: a signed Monnify webhook from Monnify itself, the BVN/NIN fields on a reserved account, the Bytid NIN lookup and liveness, Resend delivery.

@@ -471,11 +471,12 @@
 
 ## ADR-033: What a name-enquiry failure may tell a customer
 
-- **Decision:** `ResolveAccount` says "no such account" (`ErrAccountNotFound`) only for HTTP 400 or 422 with a Monnify response code other than `99`. Everything else, including a 404, code 99, a reply with no code, a 5xx, a timeout, is "name check unavailable" (503, retry), and nothing is saved.
-- **Why:** Monnify documents code `99` as "an unexpected error", and the first live check returned 422/99 for the account in Monnify's own documentation. A 404 usually means a wrong path. Telling a customer their account does not exist, when Monnify failed or our path is wrong, would reject valid beneficiaries with a misleading message. Failing as "unavailable" blocks the same save but tells the truth.
-- **Refused:** treating every 4xx as "not found" (ADR-030's first version).
-- **Found by the second live run (2026-12-18):** the 422/99 answer was Monnify saying the v1 path is deprecated ("migrate to /api/v2/disbursements/account/validate"). The client now calls v2 (same two query parameters; reply has `accountNumber`, `accountName`, `bankCode`, `bankName`). The rule above did its job: a deprecated path surfaced as "unavailable", not "no such account".
-- **Open:** which codes Monnify uses for a real wrong number is not known; none is assumed. `make live` prints Monnify's message (`monnify.Detail`, kept out of `Error()` and logs) so the mapping can be set from evidence.
+- **Decision:** `ResolveAccount` says "no such account" (`ErrAccountNotFound`) only for the answer the real sandbox gave for a wrong number: a 4xx, not successful, whose message says "invalid account" (seen: HTTP 404, code `99`, "Invalid account details supplied"). Everything else is "name check unavailable" (503, retry) and nothing is saved: code 99 on its own, a 404 with no such message, a reply with no code, a 5xx, a timeout.
+- **Why:** Monnify documents code `99` as "an unexpected error", and the first live check returned 422/99 for a good account: that was Monnify saying the v1 path is deprecated ("migrate to /api/v2/disbursements/account/validate"). A 404 can also mean a wrong path. Telling a customer their account does not exist, when Monnify failed or our path is wrong, would reject valid beneficiaries with a misleading message.
+- **Found by the live runs (2026-12-18):** the client now calls v2 (same two query parameters; reply has `accountNumber`, `accountName`, `bankCode`, `bankName`); a good account resolved (`0068687503`, bank `232`) and a made-up one answered as above.
+- **Refused:** treating every 4xx as "not found" (the first version); trusting the code alone.
+- **Cost of matching on the message:** if Monnify rewords it, a typo shows "name check unavailable" instead of "no such account". That is the safe direction, and `make live` shows the wording on every run.
+- **Open:** how Monnify answers an unknown bank code is not known; it falls under "unavailable".
 
 ## ADR-034: A skipped line records why (reason column, status unchanged)
 

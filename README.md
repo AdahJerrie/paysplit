@@ -173,7 +173,7 @@ Honest status, so nothing surprises you:
 - **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
 - **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
 - **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
-- **Name enquiry** on beneficiary save is built but **not yet proven against the Monnify sandbox**: the first live checks found that the v1 path was deprecated; the client now calls v2 and a re-run is pending (see `docs/SANDBOX_PROOF.md`).
+- **Name enquiry** on beneficiary save is proven against the Monnify sandbox (a good account resolves, a wrong one is recognised). So are the reserved account (without a BVN) and a transfer request, which stops at `PENDING_AUTHORIZATION` (see `docs/SANDBOX_PROOF.md`).
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
 - **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the real Bytid liveness session and webhook, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.
