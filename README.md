@@ -134,6 +134,15 @@ make migrate test     # go vet + the whole suite; database tests need TEST_DATAB
 make fmt-check        # fails and lists any file that is not gofmt-clean
 ```
 
+The database tests make many round trips, so a remote database (Neon) makes the suite take 10 to 20 minutes and a dropped connection fails a test at random. A local Postgres runs it in seconds (Ubuntu or WSL):
+
+```
+sudo apt install -y postgresql && sudo service postgresql start
+sudo -u postgres psql -c "CREATE ROLE paysplit LOGIN PASSWORD 'paysplit' CREATEDB" -c "CREATE DATABASE paysplit_test OWNER paysplit"
+# in .env:
+TEST_DATABASE_URL=postgres://paysplit:paysplit@localhost:5432/paysplit_test?sslmode=disable
+```
+
 CI runs the format check, `go vet` and `go test -race` on every push and pull request.
 
 - **Pure logic** (money, allocation, validation): table-driven tests, including the ₦600,000 split and shortfall cases.
@@ -164,7 +173,7 @@ Honest status, so nothing surprises you:
 - **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
 - **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
 - **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
-- **Name enquiry** on beneficiary save is built but **not yet proven against the Monnify sandbox**: the one live check so far got HTTP 422 code 99 for Monnify's own documentation sample (see `docs/SANDBOX_PROOF.md`).
+- **Name enquiry** on beneficiary save is built but **not yet proven against the Monnify sandbox**: the first live checks found that the v1 path was deprecated; the client now calls v2 and a re-run is pending (see `docs/SANDBOX_PROOF.md`).
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
 - **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the real Bytid liveness session and webhook, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.

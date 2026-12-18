@@ -13,3 +13,15 @@ Run with `make live` (sandbox keys and `MONNIFY_CONTRACT_CODE` in `.env`; `LIVE_
 | Transfer completes | not run, and blocked while Monnify's payout OTP is on | |
 
 Next run: with `fix8c` applied, the output prints `Monnify says: "..."` for each failure. Add `LIVE_BVN` (a valid sandbox BVN) to `.env` first.
+
+## Run 2, 2026-12-18 (fix8c applied: Monnify's message is printed)
+
+| Check | Result | What it means |
+|---|---|---|
+| Login and unknown reference | **pass** | unchanged |
+| Name enquiry | **fail**: HTTP 422, code `99`: "This API endpoint has been deprecated and is no longer available. Please migrate to the more secure endpoint: /api/v2/disbursements/account/validate" | cause found: the v1 path is gone. The client now calls v2. Not yet re-run |
+| Reserved account | **fail**: HTTP 422, code `R42`: "You cannot reserve more than 1 account(s) for a customer." | Monnify's docs list R42 with the action "use a unique customer email". The check reused one email on every run; it now uses a fresh email per run and sends no BVN unless `LIVE_BVN` is set. Not yet re-run |
+| Transfer request | not run | |
+| Transfer completes | not run, and blocked while Monnify's payout OTP is on | |
+
+Next run: apply `fix8e`, then `make live`.
