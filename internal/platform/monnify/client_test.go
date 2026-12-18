@@ -529,13 +529,14 @@ func TestResolveAccountOutcomes(t *testing.T) {
 		notFound bool
 		wantErr  bool
 	}{
-		{"bad account", 400, code("D01"), true, true},
-		{"unprocessable", 422, code("D01"), true, true},
-		{"code 99 is an unexpected error, not a missing account", 422, code("99"), false, true},
-		{"code 99 on a 400", 400, code("99"), false, true},
-		{"a 404 is a wrong path, not a missing account", 404, code("D01"), false, true},
-		{"a 404 json error page", 404, `{"timestamp":"x","status":404,"error":"Not Found","path":"/api/v1/x"}`, false, true},
-		{"a 422 with no Monnify code", 422, `{"requestSuccessful":false}`, false, true},
+		{"a wrong number, as the real sandbox answers", 404, `{"requestSuccessful":false,"responseMessage":"Invalid account details supplied","responseCode":"99"}`, true, true},
+		{"the same message on a 422", 422, `{"requestSuccessful":false,"responseMessage":"Invalid account details supplied","responseCode":"99"}`, true, true},
+		{"an unknown client error is not a missing account", 400, code("D01"), false, true},
+		{"unprocessable, unknown code", 422, code("D01"), false, true},
+		{"code 99 alone is not a missing account", 422, code("99"), false, true},
+		{"the deprecated-endpoint answer", 422, `{"requestSuccessful":false,"responseMessage":"This API endpoint has been deprecated and is no longer available.","responseCode":"99"}`, false, true},
+		{"a 404 json error page", 404, `{"timestamp":"x","status":404,"error":"Not Found","path":"/api/v2/x"}`, false, true},
+		{"a bare 404", 404, code("D01"), false, true},
 		{"server error", 500, ``, false, true},
 		{"rate limited", 429, ``, false, true},
 		{"gateway", 502, `<html>`, false, true},
@@ -581,17 +582,17 @@ func TestResolveAccountRequiresBothValues(t *testing.T) {
 
 func TestProviderMessageIsAvailableButNeverInTheErrorText(t *testing.T) {
 	f := &fake{validate: func(string, string) (int, string) {
-		return 422, `{"requestSuccessful":false,"responseMessage":"Could not  resolve ` + acctNo + ` at bank","responseCode":"D01"}`
+		return 404, `{"requestSuccessful":false,"responseMessage":"Invalid  account details supplied for ` + acctNo + `","responseCode":"99"}`
 	}}
 	c, _ := setup(t, f, nil)
 	_, err := c.ResolveAccount(context.Background(), "058", acctNo)
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	if got := monnify.Detail(err); got != "Could not resolve "+acctNo+" at bank" {
+	if got := monnify.Detail(err); got != "Invalid account details supplied for "+acctNo {
 		t.Fatalf("detail = %q", got)
 	}
-	if strings.Contains(err.Error(), "Could not") || strings.Contains(err.Error(), acctNo) {
+	if strings.Contains(err.Error(), "Invalid") || strings.Contains(err.Error(), acctNo) {
 		t.Fatalf("the message must stay out of Error(): %v", err)
 	}
 	if !errors.Is(err, payment.ErrAccountNotFound) {
