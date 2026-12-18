@@ -54,7 +54,7 @@ func (c *Client) ResolveAccount(ctx context.Context, bankCode, accountNumber str
 	}
 	switch status {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
-		return "", fmt.Errorf("%w: HTTP %d code %q", payment.ErrAccountNotFound, status, env.ResponseCode)
+		return "", withDetail(fmt.Errorf("%w: HTTP %d code %q", payment.ErrAccountNotFound, status, env.ResponseCode), env)
 	}
-	return "", fmt.Errorf("monnify: name enquiry not available (HTTP %d, code %q)", status, env.ResponseCode)
+	return "", withDetail(fmt.Errorf("monnify: name enquiry not available (HTTP %d, code %q)", status, env.ResponseCode), env)
 }

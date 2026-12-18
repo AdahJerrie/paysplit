@@ -81,7 +81,7 @@ func (c *Client) Reserve(ctx context.Context, req salaryacct.ReserveRequest) (sa
 	case status/100 == 2:
 		return salaryacct.Account{}, fmt.Errorf("%w: unusable reply (code %s)", salaryacct.ErrUnavailable, env.ResponseCode)
 	default:
-		return salaryacct.Account{}, fmt.Errorf("%w: HTTP %d code %s", salaryacct.ErrRejected, status, env.ResponseCode)
+		return salaryacct.Account{}, withDetail(fmt.Errorf("%w: HTTP %d code %s", salaryacct.ErrRejected, status, env.ResponseCode), env)
 	}
 }
 

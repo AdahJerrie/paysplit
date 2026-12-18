@@ -571,3 +571,26 @@ func TestResolveAccountRequiresBothValues(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderMessageIsAvailableButNeverInTheErrorText(t *testing.T) {
+	f := &fake{validate: func(string, string) (int, string) {
+		return 422, `{"requestSuccessful":false,"responseMessage":"Could not  resolve ` + acctNo + ` at bank","responseCode":"99"}`
+	}}
+	c, _ := setup(t, f, nil)
+	_, err := c.ResolveAccount(context.Background(), "058", acctNo)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if got := monnify.Detail(err); got != "Could not resolve "+acctNo+" at bank" {
+		t.Fatalf("detail = %q", got)
+	}
+	if strings.Contains(err.Error(), "Could not") || strings.Contains(err.Error(), acctNo) {
+		t.Fatalf("the message must stay out of Error(): %v", err)
+	}
+	if !errors.Is(err, payment.ErrAccountNotFound) {
+		t.Fatal("wrapping the detail must not change which error it is")
+	}
+	if monnify.Detail(errors.New("plain")) != "" {
+		t.Fatal("no detail for a plain error")
+	}
+}

@@ -201,6 +201,38 @@ func (c *Client) call(ctx context.Context, method, path string, body any) (int, 
 	}
 }
 
+// detailed carries Monnify's own responseMessage next to an error. Error()
+// leaves it out on purpose: the message can echo what was sent (an account
+// number, a BVN), so it must never reach a log or a response. Detail is for a
+// person running the live sandbox checks.
+type detailed struct {
+	err error
+	msg string
+}
+
+func (d *detailed) Error() string { return d.err.Error() }
+func (d *detailed) Unwrap() error { return d.err }
+
+func withDetail(err error, env envelope) error {
+	m := strings.Join(strings.Fields(env.ResponseMessage), " ")
+	if m == "" || err == nil {
+		return err
+	}
+	if len(m) > 200 {
+		m = m[:200]
+	}
+	return &detailed{err: err, msg: m}
+}
+
+// Detail returns Monnify's message for a failed call, or "".
+func Detail(err error) string {
+	var d *detailed
+	if errors.As(err, &d) {
+		return d.msg
+	}
+	return ""
+}
+
 // ---- transfers ----
 
 type transferBody struct {
@@ -274,15 +306,15 @@ func (c *Client) Transfer(ctx context.Context, req payment.TransferRequest) (pay
 		}
 		return st, err
 	case "D01", "D02", "D03": // docs: treat as failed; nothing moved
-		return payment.TransferStatus{}, fmt.Errorf("%w: code %s", payment.ErrRejected, env.ResponseCode)
+		return payment.TransferStatus{}, withDetail(fmt.Errorf("%w: code %s", payment.ErrRejected, env.ResponseCode), env)
 	}
 	if status == http.StatusBadRequest {
-		return payment.TransferStatus{}, fmt.Errorf("%w: HTTP 400 code %q", payment.ErrRejected, env.ResponseCode)
+		return payment.TransferStatus{}, withDetail(fmt.Errorf("%w: HTTP 400 code %q", payment.ErrRejected, env.ResponseCode), env)
 	}
 	// D04 (our wallet is empty), D06 (IP not whitelisted), D07 (same account
 	// and amount within 2 minutes), 99, 5xx, 429 and anything unknown: our own
 	// setup or a transient condition, nothing proven about money. Retry later.
-	return payment.TransferStatus{}, fmt.Errorf("monnify: transfer not accepted (HTTP %d, code %q)", status, env.ResponseCode)
+	return payment.TransferStatus{}, withDetail(fmt.Errorf("monnify: transfer not accepted (HTTP %d, code %q)", status, env.ResponseCode), env)
 }
 
 // TransferStatus asks Monnify what it knows about one of our references.
