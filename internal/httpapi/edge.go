@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -124,6 +125,18 @@ func clientKey(r *http.Request, hops int) string {
 	return ip.String()
 }
 
+func forwardedEntries(r *http.Request) int {
+	n := 0
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		for _, p := range strings.Split(v, ",") {
+			if strings.TrimSpace(p) != "" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func remoteIP(r *http.Request) netip.Addr {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -168,6 +181,7 @@ func (e Edge) wrap(next http.Handler, h *handlers) http.Handler {
 		now = time.Now
 	}
 	general, tight := &limiter{}, &limiter{}
+	var warned atomic.Bool
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" && !exempt(r.URL.Path) {
@@ -194,6 +208,16 @@ func (e Edge) wrap(next http.Handler, h *handlers) http.Handler {
 				// session cookie would ride along, so refuse it here.
 				writeJSON(w, http.StatusForbidden, errorBody{Error: "origin_not_allowed"})
 				return
+			}
+		}
+		if e.TrustedProxyHops == 0 && !warned.Load() && (e.PerMinute > 0 || e.StrictPerMinute > 0) {
+			// A request that already went through a proxy, while no proxy is
+			// trusted: every user is being counted as the proxy's address. Say so
+			// once, with the number to try. Values are never logged, only a count.
+			if n := forwardedEntries(r); n > 0 && warned.CompareAndSwap(false, true) {
+				h.Log.Warn("rate limits count every client as one address: requests arrive through a proxy but TRUST_PROXY_HOPS is 0",
+					"proxy_address", clientKey(r, 0), "x_forwarded_for_entries", n,
+					"hint", "if the caller sent no X-Forwarded-For of its own, set TRUST_PROXY_HOPS to x_forwarded_for_entries")
 			}
 		}
 		if !exempt(r.URL.Path) && r.Method != http.MethodOptions {

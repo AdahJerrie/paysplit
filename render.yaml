@@ -33,6 +33,12 @@ services:
       - key: MONNIFY_SOURCE_ACCOUNT
         sync: false
       # KYC (Bytid). Without the key the verification endpoints are off.
+      # How many proxies Render puts in front of the app. Leave it unset until
+      # the log shows "rate limits count every client as one address", then set
+      # it to the number in that line (docs/DEPLOYMENT.md, "Rate limits behind
+      # Render"). Unset, every user shares one rate-limit bucket.
+      - key: TRUST_PROXY_HOPS
+        sync: false
       - key: BYTID_API_KEY
         sync: false
       - key: BYTID_BASE_URL

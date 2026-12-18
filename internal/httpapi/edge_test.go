@@ -1,6 +1,8 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -202,5 +204,33 @@ func TestZeroEdgeChangesNothing(t *testing.T) {
 		if rec := req(h, "POST", "/auth/logout", "203.0.113.5:1", map[string]string{"Origin": "https://evil.example.net"}); rec.Code == 429 || rec.Code == 403 {
 			t.Fatalf("zero Edge must leave the router alone: %d", rec.Code)
 		}
+	}
+}
+
+func TestWarnsOnceWhenAProxyIsInFrontButNoneIsTrusted(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{}, Log: log,
+		Edge: httpapi.Edge{PerMinute: 100, StrictPerMinute: 10}})
+	req(h, "GET", "/me", "10.0.0.1:1", nil)
+	if buf.Len() != 0 {
+		t.Fatalf("no proxy header, no warning: %s", buf.String())
+	}
+	req(h, "GET", "/me", "10.0.0.1:1", map[string]string{"X-Forwarded-For": "198.51.100.7, 172.16.0.3"})
+	req(h, "GET", "/me", "10.0.0.1:1", map[string]string{"X-Forwarded-For": "198.51.100.8, 172.16.0.3"})
+	out := buf.String()
+	if strings.Count(out, "TRUST_PROXY_HOPS is 0") != 1 || !strings.Contains(out, "x_forwarded_for_entries=2") || !strings.Contains(out, "proxy_address=10.0.0.1") {
+		t.Fatalf("want exactly one warning naming 2 entries: %s", out)
+	}
+	if strings.Contains(out, "198.51.100") {
+		t.Fatalf("client addresses must not be logged in the warning: %s", out)
+	}
+
+	buf.Reset()
+	trusted := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{}, Log: log,
+		Edge: httpapi.Edge{PerMinute: 100, TrustedProxyHops: 2}})
+	req(trusted, "GET", "/me", "10.0.0.1:1", map[string]string{"X-Forwarded-For": "198.51.100.7, 172.16.0.3"})
+	if buf.Len() != 0 {
+		t.Fatalf("a configured proxy needs no warning: %s", buf.String())
 	}
 }
