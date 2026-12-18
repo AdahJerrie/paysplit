@@ -14,7 +14,7 @@ import (
 const listHistoryLines = `-- name: ListHistoryLines :many
 SELECT l.execution_id, COALESCE(r.name, '')::text AS rule_name, l.destination_type,
        COALESCE(w.name, b.name, '')::text AS destination_name,
-       l.priority, l.requested_kobo, l.available_kobo, l.status, l.completed_at
+       l.priority, l.requested_kobo, l.available_kobo, l.status, l.completed_at, l.skip_reason
   FROM execution_lines l
   JOIN split_executions e ON e.id = l.execution_id
   JOIN salary_credits c ON c.id = e.salary_credit_id AND c.user_id = $1::uuid
@@ -40,6 +40,7 @@ type ListHistoryLinesRow struct {
 	AvailableKobo   int64
 	Status          string
 	CompletedAt     pgtype.Timestamptz
+	SkipReason      pgtype.Text
 }
 
 // Lines of the given executions, only if the credit belongs to the user. A rule
@@ -63,6 +64,7 @@ func (q *Queries) ListHistoryLines(ctx context.Context, arg ListHistoryLinesPara
 			&i.AvailableKobo,
 			&i.Status,
 			&i.CompletedAt,
+			&i.SkipReason,
 		); err != nil {
 			return nil, err
 		}

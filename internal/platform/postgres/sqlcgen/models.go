@@ -21,6 +21,7 @@ type ExecutionLine struct {
 	IdempotencyKey  string
 	CreatedAt       pgtype.Timestamptz
 	CompletedAt     pgtype.Timestamptz
+	SkipReason      pgtype.Text
 }
 
 type InAppNotification struct {

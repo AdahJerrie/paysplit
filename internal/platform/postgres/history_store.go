@@ -51,6 +51,7 @@ func (s *HistoryStore) ListLines(ctx context.Context, userID string, executionID
 		l := history.LineRow{
 			ExecutionID: r.ExecutionID, RuleName: r.RuleName, DestinationType: r.DestinationType, DestinationName: r.DestinationName,
 			Priority: int(r.Priority), RequestedKobo: r.RequestedKobo, AvailableKobo: r.AvailableKobo, Status: r.Status,
+			SkipReason: r.SkipReason.String,
 		}
 		if r.CompletedAt.Valid {
 			t := r.CompletedAt.Time

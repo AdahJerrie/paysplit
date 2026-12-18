@@ -13,7 +13,7 @@ SELECT c.id, c.amount_kobo, c.settled_at,
 -- or destination that cannot be named shows an empty name rather than hiding the line.
 SELECT l.execution_id, COALESCE(r.name, '')::text AS rule_name, l.destination_type,
        COALESCE(w.name, b.name, '')::text AS destination_name,
-       l.priority, l.requested_kobo, l.available_kobo, l.status, l.completed_at
+       l.priority, l.requested_kobo, l.available_kobo, l.status, l.completed_at, l.skip_reason
   FROM execution_lines l
   JOIN split_executions e ON e.id = l.execution_id
   JOIN salary_credits c ON c.id = e.salary_credit_id AND c.user_id = $1::uuid

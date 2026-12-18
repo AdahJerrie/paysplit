@@ -166,6 +166,7 @@ func (t *splitTx) InsertLine(ctx context.Context, l split.NewLine) error {
 		Status:          string(l.Status),
 		IdempotencyKey:  l.IdempotencyKey,
 		CompletedAt:     timestamptz(l.CompletedAt),
+		SkipReason:      pgtype.Text{String: l.SkipReason, Valid: l.SkipReason != ""},
 	})
 	if err != nil {
 		return fmt.Errorf("insert execution line: %w", err)

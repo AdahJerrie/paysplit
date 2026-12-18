@@ -1,10 +1,12 @@
 package postgres_test
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
 	"paysplit/internal/allocation"
+	"paysplit/internal/platform/postgres"
 	"paysplit/internal/split"
 )
 
@@ -26,6 +28,22 @@ func (f svcFixture) rewrite(t *testing.T, set string, executionID string) {
 	_, err = tx.Exec(f.ctx, `ALTER TABLE execution_lines ENABLE TRIGGER execution_lines_guard`)
 	must(t, err)
 	must(t, tx.Commit(f.ctx))
+}
+
+// skipReasons returns the stored reason of every line of an execution, "" for NULL.
+func (f svcFixture) skipReasons(t *testing.T, executionID string) []string {
+	t.Helper()
+	rows, err := f.pool.Query(f.ctx, `SELECT COALESCE(skip_reason, '') FROM execution_lines WHERE execution_id = $1::uuid ORDER BY priority`, executionID)
+	must(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		must(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	must(t, rows.Err())
+	return out
 }
 
 func (f svcFixture) bankLineStatuses(t *testing.T, executionID string) []string {
@@ -57,6 +75,17 @@ func TestDailyLimitCountsOnlyLiveLinesOfTheLast24Hours(t *testing.T) {
 	must(t, err)
 	if got := f.bankLineStatuses(t, second.ExecutionID); got[0] != "skipped_insufficient_funds" {
 		t.Fatalf("over the daily limit = %v", got)
+	}
+	if got := f.skipReasons(t, second.ExecutionID); got[0] != "transfer_limit" {
+		t.Fatalf("a limit skip must say so: %q", got)
+	}
+	hl, err := postgres.NewHistoryStore(f.pool).ListLines(f.ctx, f.user, []string{second.ExecutionID})
+	must(t, err)
+	if len(hl) != 1 || hl[0].Status != "skipped_insufficient_funds" || hl[0].SkipReason != "transfer_limit" {
+		t.Fatalf("history must show the reason: %+v", hl)
+	}
+	if got := f.skipReasons(t, first.ExecutionID); got[0] != "" {
+		t.Fatalf("a sent line has no skip reason: %q", got)
 	}
 	var avail int64
 	must(t, f.pool.QueryRow(f.ctx, `SELECT available_kobo FROM execution_lines WHERE execution_id = $1::uuid`, second.ExecutionID).Scan(&avail))
@@ -137,5 +166,27 @@ func TestConcurrentExecutionsCannotShareTheSameDailyRoom(t *testing.T) {
 	}
 	if sent != 2 {
 		t.Fatalf("%d of %d transfers went out; the limit allows exactly 2", sent, n)
+	}
+}
+
+func TestAShortfallSkipSaysInsufficientFundsAndOnlySkippedLinesMayHaveAReason(t *testing.T) {
+	f := newSvcFixture(t)
+	res, err := f.svc.Execute(f.ctx, f.credit(t, 100_000).ID, []allocation.Rule{f.toBank(t, 1, 150_000)}, split.TriggerAutomatic)
+	must(t, err)
+	if got := f.skipReasons(t, res.ExecutionID); got[0] != "insufficient_funds" {
+		t.Fatalf("shortfall reason = %q", got)
+	}
+
+	ok, err := f.svc.Execute(f.ctx, f.credit(t, 100_000).ID, []allocation.Rule{f.toBank(t, 1, 10_000)}, split.TriggerAutomatic)
+	must(t, err)
+	// The guard trigger is off for this transaction, so only the CHECK is tested.
+	tx, err := f.pool.Begin(f.ctx)
+	must(t, err)
+	defer tx.Rollback(f.ctx)
+	_, err = tx.Exec(f.ctx, `ALTER TABLE execution_lines DISABLE TRIGGER execution_lines_guard`)
+	must(t, err)
+	_, err = tx.Exec(f.ctx, `UPDATE execution_lines SET skip_reason = 'transfer_limit' WHERE execution_id = $1::uuid`, ok.ExecutionID)
+	if err == nil || !strings.Contains(err.Error(), "execution_lines_skip_reason_check") {
+		t.Fatalf("a pending line must not accept a skip reason: %v", err)
 	}
 }

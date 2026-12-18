@@ -35,8 +35,8 @@ RETURNING *;
 -- idempotency_key must be deterministic (split.LineIdempotencyKey).
 INSERT INTO execution_lines (
     execution_id, rule_id, destination_type, destination_id, priority,
-    requested_kobo, available_kobo, status, idempotency_key, completed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, sqlc.narg('completed_at'))
+    requested_kobo, available_kobo, status, idempotency_key, completed_at, skip_reason)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, sqlc.narg('completed_at'), sqlc.narg('skip_reason'))
 RETURNING *;
 
 -- name: ListExecutionLines :many

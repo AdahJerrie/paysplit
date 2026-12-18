@@ -48,7 +48,7 @@ func (q *Queries) GetExecutionByCredit(ctx context.Context, salaryCreditID strin
 }
 
 const getExecutionLineByIdempotencyKey = `-- name: GetExecutionLineByIdempotencyKey :one
-SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at FROM execution_lines WHERE idempotency_key = $1
+SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at, skip_reason FROM execution_lines WHERE idempotency_key = $1
 `
 
 func (q *Queries) GetExecutionLineByIdempotencyKey(ctx context.Context, idempotencyKey string) (ExecutionLine, error) {
@@ -67,12 +67,13 @@ func (q *Queries) GetExecutionLineByIdempotencyKey(ctx context.Context, idempote
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SkipReason,
 	)
 	return i, err
 }
 
 const getExecutionLineByTransferReference = `-- name: GetExecutionLineByTransferReference :one
-SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at FROM execution_lines WHERE transfer_reference(idempotency_key) = $1
+SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at, skip_reason FROM execution_lines WHERE transfer_reference(idempotency_key) = $1
 `
 
 // transfer_reference() is the same function as split.TransferReference and is
@@ -93,6 +94,7 @@ func (q *Queries) GetExecutionLineByTransferReference(ctx context.Context, trans
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SkipReason,
 	)
 	return i, err
 }
@@ -177,9 +179,9 @@ func (q *Queries) InsertExecution(ctx context.Context, arg InsertExecutionParams
 const insertExecutionLine = `-- name: InsertExecutionLine :one
 INSERT INTO execution_lines (
     execution_id, rule_id, destination_type, destination_id, priority,
-    requested_kobo, available_kobo, status, idempotency_key, completed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at
+    requested_kobo, available_kobo, status, idempotency_key, completed_at, skip_reason)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at, skip_reason
 `
 
 type InsertExecutionLineParams struct {
@@ -193,6 +195,7 @@ type InsertExecutionLineParams struct {
 	Status          string
 	IdempotencyKey  string
 	CompletedAt     pgtype.Timestamptz
+	SkipReason      pgtype.Text
 }
 
 // idempotency_key must be deterministic (split.LineIdempotencyKey).
@@ -208,6 +211,7 @@ func (q *Queries) InsertExecutionLine(ctx context.Context, arg InsertExecutionLi
 		arg.Status,
 		arg.IdempotencyKey,
 		arg.CompletedAt,
+		arg.SkipReason,
 	)
 	var i ExecutionLine
 	err := row.Scan(
@@ -223,6 +227,7 @@ func (q *Queries) InsertExecutionLine(ctx context.Context, arg InsertExecutionLi
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SkipReason,
 	)
 	return i, err
 }
@@ -326,7 +331,7 @@ func (q *Queries) ListExecutionLineStatuses(ctx context.Context, executionID str
 }
 
 const listExecutionLines = `-- name: ListExecutionLines :many
-SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at FROM execution_lines
+SELECT id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at, skip_reason FROM execution_lines
  WHERE execution_id = $1
  ORDER BY priority, created_at, id
 `
@@ -353,6 +358,7 @@ func (q *Queries) ListExecutionLines(ctx context.Context, executionID string) ([
 			&i.IdempotencyKey,
 			&i.CreatedAt,
 			&i.CompletedAt,
+			&i.SkipReason,
 		); err != nil {
 			return nil, err
 		}
@@ -403,7 +409,7 @@ const updateExecutionLineStatus = `-- name: UpdateExecutionLineStatus :one
 UPDATE execution_lines
    SET status = $2, completed_at = $3
  WHERE id = $1 AND status = 'pending'
-RETURNING id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at
+RETURNING id, execution_id, rule_id, destination_type, destination_id, priority, requested_kobo, available_kobo, status, idempotency_key, created_at, completed_at, skip_reason
 `
 
 type UpdateExecutionLineStatusParams struct {
@@ -429,6 +435,7 @@ func (q *Queries) UpdateExecutionLineStatus(ctx context.Context, arg UpdateExecu
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SkipReason,
 	)
 	return i, err
 }
