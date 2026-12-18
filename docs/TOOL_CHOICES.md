@@ -11,7 +11,7 @@ Every tool is free and runs in a sandbox. No real money moves.
   - Paystack: blocked as above.
   - Flutterwave: transfer calls only work from whitelisted static IPs, awkward on free hosting; kept as backup.
 - **Known gaps:**
-  - Transfers return PENDING_AUTHORIZATION because OTP is on. Support must switch it off before the demo.
+  - Monnify's payout OTP is on by default: a transfer returns PENDING_AUTHORIZATION until an OTP sent to the account email is submitted. Turning it off is a request to Monnify support that needs business details, so it is not assumed. The client does not send the OTP (not built), so sandbox payouts must be approved in the Monnify dashboard, or a provider without this step used behind the `payment.Provider` port.
   - The Monnify bank simulator page did not load, so `scripts/simulate-payin.sh` sends a correctly signed pay-in webhook instead. It exercises the real signature check, inbox, credit and split path; it does not exercise Monnify itself.
 - **Cost:** free sandbox.
 

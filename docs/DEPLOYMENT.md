@@ -18,6 +18,7 @@ One Render web service runs everything (API, transfer worker, email worker, reco
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | Optional. Transfer limits per transfer and per 24 hours, in kobo (defaults ₦1m and ₦5m; `0` = off). |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend dashboard. `EMAIL_FROM` looks like `PaySplit <noreply@yourdomain>`. Without a verified domain Resend only delivers to your own address. |
 | `ALLOWED_ORIGINS` | Optional. The web app's exact origin, e.g. `https://app.example.com` (comma-separated for more). Without it the API sends no CORS headers. The session cookie is `SameSite=Lax`, so the web app must be on the same site as the API (a subdomain of one domain); a different site cannot send the cookie. |
+| `COOKIE_SAMESITE` | Optional. `none` only if the web app is on a different site than the API; needs `ALLOWED_ORIGINS`. Default `lax`. |
 | `TRUST_PROXY_HOPS` | Set this on Render, see "Rate limits behind Render" below. |
 | `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | Optional. Per-client limits, defaults 120 and 10 a minute; `0` = off. |
 | `APP_BASE_URL` | The web app's address, no trailing slash. With no web app yet, use the API's own URL. |
@@ -28,6 +29,7 @@ Never commit any of these. `.env` is git-ignored; on Render they live in the das
 
 The limiter counts requests per client address. Render sits in front of the service, so the socket address is Render's proxy, not the user: with `TRUST_PROXY_HOPS` unset, **every user shares one bucket** (10 logins a minute for everybody). Render appends the address it saw to `X-Forwarded-For` and does not clear what the client sent, so the header can only be trusted from the right-hand end. Set `TRUST_PROXY_HOPS` to the number of proxies Render puts in front of you. This has not been confirmed against the live service: try `1`, then check it:
 
+0. The service logs one warning, "rate limits count every client as one address", on the first request that arrives through a proxy while `TRUST_PROXY_HOPS` is 0. Its `x_forwarded_for_entries` field is the number to try (correct when the caller sent no `X-Forwarded-For` itself). It also shows the proxy's address in `proxy_address`.
 1. Send 11 wrong logins quickly from your own connection, then look at the Render log line `rate limited` and its `client` field.
 2. If `client` is your own public address, the setting is right. If it is a Render or Cloudflare address, raise it by one and repeat. Wait a minute between tries.
 

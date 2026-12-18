@@ -1,20 +1,15 @@
 # Monnify sandbox proof
 
-Status: **not run yet.** The checks exist (`make live`, see `internal/platform/monnify/sandbox_proof_test.go`) but the sandbox could not be reached from the environment they were written in, so nothing below is claimed as proven.
+Run with `make live` (sandbox keys and `MONNIFY_CONTRACT_CODE` in `.env`; `LIVE_TRANSFER=yes make live` also sends a 10 naira transfer). Paste each run below with its date.
 
-Run, with sandbox keys and `MONNIFY_CONTRACT_CODE` in `.env`:
+## Run 1, 2026-12-17
 
-```
-make live
-LIVE_TRANSFER=yes make live     # also sends a 10 naira sandbox transfer
-```
-
-Paste the output below, with the date.
-
-| Check | What it settles | Result |
+| Check | Result | What it means |
 |---|---|---|
-| Login and unknown reference | the status call answers `D02` for a reference that was never sent | not run |
-| Name enquiry | the endpoint, the response shape and the "no such account" answer used by beneficiaries | not run |
-| Reserved account | the request body (BVN/NIN), the account Monnify returns, and that a repeated reference returns the same account | not run |
-| Transfer request | Monnify accepts the verified name and amount; the state it returns | not run |
-| Transfer completes | **blocked while Monnify's payout OTP is on**: the transfer stays `PENDING_AUTHORIZATION`. Completion needs Monnify to switch OTP off for the account. | not run |
+| Login and unknown reference | **pass**: an unknown reference reports D02 (not found) | the keys, the base URL and the status call work |
+| Name enquiry | **fail**: HTTP 422, code `99` for Monnify's documentation sample (account 0068687503, bank 232) | not proven. Monnify documents 99 as "an unexpected error", so this may be the sandbox not resolving that account, not a missing account. Classification changed in ADR-033; Monnify's message not yet captured |
+| Reserved account | **fail**: HTTP 422, code `R42`, with BVN `22222222226` | not proven. The default BVN is a guess, and what R42 means is unknown; Monnify's message not yet captured |
+| Transfer request | not run | |
+| Transfer completes | not run, and blocked while Monnify's payout OTP is on | |
+
+Next run: with `fix8c` applied, the output prints `Monnify says: "..."` for each failure. Add `LIVE_BVN` (a valid sandbox BVN) to `.env` first.

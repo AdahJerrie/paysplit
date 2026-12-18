@@ -22,7 +22,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
 
-Not built (listed honestly in section 13): PDF statements, admin endpoints, name enquiry when saving a beneficiary.
+Not built (listed honestly in section 13): PDF statements, admin endpoints, the real Bytid liveness session.
 
 ## 3. Architecture & Approach
 
@@ -46,15 +46,15 @@ HTTP (cookie sessions, JSON, strict bodies)      Provider webhooks (signed)
 - **One clock.** Business timestamps come from the database `now()`.
 - **Fail closed.** If KYC status cannot be read, the answer is "no".
 
-Every significant choice, what was refused and why, is an entry in [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md) (ADR-001 to ADR-021).
+Every significant choice, what was refused and why, is an entry in [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md) (numbered ADRs, newest at the end).
 
 ## 4. Technology Stack
 
-Go 1.25 (standard library `net/http` router) · PostgreSQL 16 (Neon) · goose migrations · sqlc + pgx · Monnify (payments) · Bytid (KYC) · Resend (email) · Render (hosting) · GitHub Actions (CI). Why each was chosen, and what was refused: [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md).
+Go 1.26 (standard library `net/http` router) · PostgreSQL 16 (Neon) · goose migrations · sqlc + pgx · Monnify (payments) · Bytid (KYC) · Resend (email) · Render (hosting) · GitHub Actions (CI). Why each was chosen, and what was refused: [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md).
 
 ## 5. Prerequisites
 
-- Go 1.25 or newer
+- Go 1.26 or newer
 - A PostgreSQL database (a local one, or a free Neon database)
 - For the full flow: Monnify sandbox, Bytid and Resend accounts (all free). Without Bytid and a Monnify contract code the app still starts; those endpoints are simply off.
 - `curl`, `openssl` (and `jq` for the demo script)
@@ -82,6 +82,7 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `ALLOWED_ORIGINS` | no | browser apps allowed to call the API, exact origins separated by commas (`https://app.example.com`); empty means no CORS headers |
 | `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | no | per-client limits: 120 a minute in general and 10 a minute for `POST /auth/*`, `POST /kyc/*` and `POST /salary-account`; `0` turns one off. `/health` and the webhook are never limited |
 | `TRUST_PROXY_HOPS` | no | how many proxies in front append to `X-Forwarded-For`; default `0` (the socket address is the client). **Behind Render set this**, or every user shares one limit; see `docs/DEPLOYMENT.md` |
+| `COOKIE_SAMESITE` | no | `lax` (default) or `none`; `none` lets a web app on a different site send the session cookie and needs `COOKIE_SECURE=true` and `ALLOWED_ORIGINS` |
 | `PORT` | no | default 8080 (Render sets it) |
 | `COOKIE_SECURE` | no | `false` only for local plain http |
 | `TEST_DATABASE_URL` | tests | a throwaway database, **never** the one the app uses |
@@ -163,7 +164,9 @@ Honest status, so nothing surprises you:
 - **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
 - **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
 - **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
-- **Not built:** PDF statements, name enquiry on beneficiary save, admin endpoints, IP rate limits, CORS, the real Bytid liveness session and webhook.
+- **Name enquiry** on beneficiary save is built but **not yet proven against the Monnify sandbox**: the one live check so far got HTTP 422 code 99 for Monnify's own documentation sample (see `docs/SANDBOX_PROOF.md`).
+- **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
+- **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the real Bytid liveness session and webhook, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - Security basics: argon2id passwords, hashed server-side sessions, signature-checked webhooks, ownership answers 404 (same as missing) and is audited, AES-256-GCM field encryption bound to the row, no secrets in the repo, no personal data in logs or audit metadata.
