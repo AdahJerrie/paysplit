@@ -526,9 +526,13 @@ func TestResolveAccountOutcomes(t *testing.T) {
 		notFound bool
 		wantErr  bool
 	}{
-		{"bad account", 400, code("99"), true, true},
-		{"not found", 404, code("D01"), true, true},
-		{"unprocessable", 422, code("99"), true, true},
+		{"bad account", 400, code("D01"), true, true},
+		{"unprocessable", 422, code("D01"), true, true},
+		{"code 99 is an unexpected error, not a missing account", 422, code("99"), false, true},
+		{"code 99 on a 400", 400, code("99"), false, true},
+		{"a 404 is a wrong path, not a missing account", 404, code("D01"), false, true},
+		{"a 404 json error page", 404, `{"timestamp":"x","status":404,"error":"Not Found","path":"/api/v1/x"}`, false, true},
+		{"a 422 with no Monnify code", 422, `{"requestSuccessful":false}`, false, true},
 		{"server error", 500, ``, false, true},
 		{"rate limited", 429, ``, false, true},
 		{"gateway", 502, `<html>`, false, true},
@@ -574,7 +578,7 @@ func TestResolveAccountRequiresBothValues(t *testing.T) {
 
 func TestProviderMessageIsAvailableButNeverInTheErrorText(t *testing.T) {
 	f := &fake{validate: func(string, string) (int, string) {
-		return 422, `{"requestSuccessful":false,"responseMessage":"Could not  resolve ` + acctNo + ` at bank","responseCode":"99"}`
+		return 422, `{"requestSuccessful":false,"responseMessage":"Could not  resolve ` + acctNo + ` at bank","responseCode":"D01"}`
 	}}
 	c, _ := setup(t, f, nil)
 	_, err := c.ResolveAccount(context.Background(), "058", acctNo)
