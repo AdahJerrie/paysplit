@@ -37,6 +37,7 @@ func historyRig() (*rig, *historyFake) {
 		Lines: []history.Line{
 			{Rule: "Mum", DestinationType: "beneficiary", Destination: "Mum", Priority: 1, RequestedKobo: 10_000_000, AvailableKobo: 50_000_000, Status: "pending"},
 			{Rule: "Rent pot", DestinationType: "wallet", Destination: "Rent", Priority: 2, RequestedKobo: 10_000_000, AvailableKobo: 40_000_000, Status: "successful", CompletedAt: &done},
+			{Rule: "Big", DestinationType: "beneficiary", Destination: "Mum", Priority: 3, RequestedKobo: 99_000_000, AvailableKobo: 30_000_000, Status: "skipped_insufficient_funds", SkipReason: "transfer_limit"},
 		}}}}}
 	r.h = httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{}, Identity: r.id, Catalog: r.cat, History: f, CookieSecure: true})
 	return r, f
@@ -61,13 +62,16 @@ func TestHistoryShowsCreditsLinesAndMoneyAsKobo(t *testing.T) {
 	}
 	for _, want := range []string{`"credit_id":"c1"`, `"amount_kobo":50000000`, `"status":"partially_completed"`, `"allocated_kobo":20000000`,
 		`"remainder_kobo":30000000`, `"rule":"Mum"`, `"destination":"Rent"`, `"status":"pending"`, `"completed_at":"2026-12-11T09:05:00Z"`,
-		`"has_more":true`, `"limit":20`, `"offset":0`} {
+		`"has_more":true`, `"limit":20`, `"offset":0`, `"skip_reason":"transfer_limit"`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("missing %s in %s", want, b)
 		}
 	}
 	if strings.Contains(b, ".00") || strings.Contains(b, "e+") {
 		t.Fatalf("money must be whole kobo: %s", b)
+	}
+	if strings.Count(b, "skip_reason") != 1 {
+		t.Fatalf("only the skipped line has a reason: %s", b)
 	}
 }
 

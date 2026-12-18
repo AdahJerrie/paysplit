@@ -27,6 +27,7 @@ type historyLineJSON struct {
 	RequestedKobo   int64      `json:"requested_kobo"`
 	AvailableKobo   int64      `json:"available_kobo"`
 	Status          string     `json:"status"`
+	SkipReason      string     `json:"skip_reason,omitempty"`
 	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
@@ -81,7 +82,7 @@ func toHistoryCreditJSON(c history.Credit) historyCreditJSON {
 	lines := make([]historyLineJSON, 0, len(c.Lines))
 	for _, l := range c.Lines {
 		lines = append(lines, historyLineJSON{Rule: l.Rule, DestinationType: l.DestinationType, Destination: l.Destination,
-			Priority: l.Priority, RequestedKobo: l.RequestedKobo, AvailableKobo: l.AvailableKobo, Status: l.Status, CompletedAt: l.CompletedAt})
+			Priority: l.Priority, RequestedKobo: l.RequestedKobo, AvailableKobo: l.AvailableKobo, Status: l.Status, SkipReason: l.SkipReason, CompletedAt: l.CompletedAt})
 	}
 	return historyCreditJSON{CreditID: c.ID, AmountKobo: c.AmountKobo, SettledAt: c.SettledAt, Status: c.Status,
 		Source: c.Source, AllocatedKobo: c.AllocatedKobo, RemainderKobo: c.RemainderKobo, Lines: lines}

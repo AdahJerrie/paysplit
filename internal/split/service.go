@@ -169,6 +169,8 @@ type NewLine struct {
 	Status          LineStatus
 	IdempotencyKey  string
 	CompletedAt     *time.Time
+	// SkipReason is set only on a skipped line: why it was skipped.
+	SkipReason string
 }
 
 // Store runs fn in one transaction: everything fn does commits together, or
@@ -351,6 +353,7 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 		switch {
 		case l.Status == allocation.LineSkippedInsufficientFunds:
 			st.line.Status = LineSkippedInsufficientFunds
+			st.line.SkipReason = string(l.Reason)
 		case l.Rule.DestinationType == allocation.DestinationWallet:
 			wallet, err := tx.WalletAccount(ctx, credit.UserID, l.Rule.DestinationID)
 			if err != nil {

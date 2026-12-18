@@ -175,3 +175,23 @@ type linesFail struct{ *store }
 func (l *linesFail) ListLines(context.Context, string, []string) ([]history.LineRow, error) {
 	return nil, errors.New("db down")
 }
+
+func TestSkippedLinesCarryTheirReasonAndOldOnesAreFundsShortfalls(t *testing.T) {
+	limit := line("e1", "Big", "beneficiary", "Mum", 1, 99_000_000, history.LineSkipped)
+	limit.SkipReason = "transfer_limit"
+	old := line("e1", "Old", "wallet", "Rent", 2, 1_000_000, history.LineSkipped) // saved before the reason existed
+	ok := line("e1", "Ok", "wallet", "Rent", 3, 1_000_000, history.LineSuccessful)
+	ok.SkipReason = "transfer_limit" // never on a line that was not skipped
+	s := &store{
+		credits: []history.CreditRow{{ID: "c1", AmountKobo: 200_000_000, SettledAt: t0, ExecutionID: "e1", Status: "partially_completed", Source: "automatic"}},
+		lines:   []history.LineRow{limit, old, ok},
+	}
+	pg, err := (&history.Service{Store: s}).List(context.Background(), user, 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{pg.Credits[0].Lines[0].SkipReason, pg.Credits[0].Lines[1].SkipReason, pg.Credits[0].Lines[2].SkipReason}
+	if got[0] != "transfer_limit" || got[1] != "insufficient_funds" || got[2] != "" {
+		t.Fatalf("reasons = %q", got)
+	}
+}

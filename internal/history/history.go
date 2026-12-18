@@ -47,6 +47,7 @@ type LineRow struct {
 	AvailableKobo   int64
 	Status          string
 	CompletedAt     *time.Time
+	SkipReason      string // set on skipped lines; empty on a line saved before the reason existed
 }
 
 // Store reads history for one user. Implementations must only return that
@@ -67,6 +68,8 @@ type Line struct {
 	AvailableKobo   int64
 	Status          string
 	CompletedAt     *time.Time
+	// SkipReason is "insufficient_funds" or "transfer_limit" on a skipped line, and empty otherwise.
+	SkipReason string
 }
 
 type Credit struct {
@@ -134,6 +137,7 @@ func (s *Service) List(ctx context.Context, p identity.Principal, limit, offset 
 			byExec[l.ExecutionID] = append(byExec[l.ExecutionID], Line{
 				Rule: l.RuleName, DestinationType: l.DestinationType, Destination: l.DestinationName, Priority: l.Priority,
 				RequestedKobo: l.RequestedKobo, AvailableKobo: l.AvailableKobo, Status: l.Status, CompletedAt: l.CompletedAt,
+				SkipReason: skipReason(l.Status, l.SkipReason),
 			})
 		}
 	}
@@ -148,4 +152,16 @@ func (s *Service) List(ctx context.Context, p identity.Principal, limit, offset 
 		page.Credits = append(page.Credits, c)
 	}
 	return page, nil
+}
+
+// skipReason names why a line was skipped. A skipped line saved before the
+// reason was recorded was always a funds shortfall.
+func skipReason(status, stored string) string {
+	if status != LineSkipped {
+		return ""
+	}
+	if stored == "" {
+		return "insufficient_funds"
+	}
+	return stored
 }

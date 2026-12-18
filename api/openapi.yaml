@@ -832,6 +832,9 @@ paths:
                                 type: integer
                               status:
                                 type: string
+                              skip_reason:
+                                type: string
+                                description: Only on a skipped line. insufficient_funds, or transfer_limit when the transfer limit was reached.
                               completed_at:
                                 type: string
                   limit:

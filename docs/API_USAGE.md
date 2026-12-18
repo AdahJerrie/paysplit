@@ -91,7 +91,7 @@ Wallet categories: `savings, emergency, rent, bills, education, travel, investme
 
 ## 5. History
 
-`GET /history?limit=20&offset=0` returns the user's salary credits, newest first. Each has `amount_kobo`, `status` (the split's status, or `awaiting_split`), `allocated_kobo`, `remainder_kobo` (what stays in the salary account) and `lines`: one per rule, with `requested_kobo`, `available_kobo` and a status of `pending`, `successful`, `failed`, `skipped_insufficient_funds` or `reversed`. Failed, reversed and skipped lines are shown but are not counted as allocated. `limit` is 1 to 100; `has_more` says whether another page exists.
+`GET /history?limit=20&offset=0` returns the user's salary credits, newest first. Each has `amount_kobo`, `status` (the split's status, or `awaiting_split`), `allocated_kobo`, `remainder_kobo` (what stays in the salary account) and `lines`: one per rule, with `requested_kobo`, `available_kobo` and a status of `pending`, `successful`, `failed`, `skipped_insufficient_funds` or `reversed`. A skipped line also has `skip_reason`: `insufficient_funds`, or `transfer_limit` when the per-transfer or daily limit stopped it. Failed, reversed and skipped lines are shown but are not counted as allocated. `limit` is 1 to 100; `has_more` says whether another page exists.
 
 ## 5a. Download my data
 
