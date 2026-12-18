@@ -27,4 +27,4 @@ test: check-db
 # Calls the real Monnify SANDBOX with the keys in .env and logs what it answers.
 # Add LIVE_TRANSFER=yes to also send a 10 naira sandbox transfer.
 live:
-	go test -count=1 -v -run 'TestLive' ./internal/platform/monnify
+	LIVE_SANDBOX=yes go test -count=1 -v -run 'TestLive' ./internal/platform/monnify

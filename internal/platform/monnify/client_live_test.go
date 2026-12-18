@@ -20,8 +20,8 @@ import (
 //	MONNIFY_API_KEY, MONNIFY_SECRET_KEY, MONNIFY_SOURCE_ACCOUNT
 func TestLiveSandboxLoginAndUnknownReference(t *testing.T) {
 	key := os.Getenv("MONNIFY_API_KEY")
-	if key == "" {
-		t.Skip("MONNIFY_API_KEY not set")
+	if os.Getenv("LIVE_SANDBOX") != "yes" || key == "" {
+		t.Skip("live sandbox checks run only through make live, with MONNIFY_API_KEY set")
 	}
 	base := os.Getenv("MONNIFY_BASE_URL")
 	if base == "" {

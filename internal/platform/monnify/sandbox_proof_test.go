@@ -30,6 +30,9 @@ import (
 //	LIVE_TRANSFER=yes                         also send a ₦10 SANDBOX transfer (stays pending while OTP is on)
 func liveClient(t *testing.T) *monnify.Client {
 	t.Helper()
+	if os.Getenv("LIVE_SANDBOX") != "yes" {
+		t.Skip("live sandbox checks run only through make live")
+	}
 	if os.Getenv("MONNIFY_API_KEY") == "" {
 		t.Skip("MONNIFY_API_KEY not set")
 	}
@@ -81,12 +84,12 @@ func TestLiveNameEnquiry(t *testing.T) {
 	acct, bank := envOr("LIVE_ENQUIRY_ACCOUNT", "0068687503"), envOr("LIVE_ENQUIRY_BANK", "232")
 	name, err := c.ResolveAccount(ctx, bank, acct)
 	if err != nil {
-		t.Fatalf("name enquiry failed: %v", err)
+		t.Fatalf("name enquiry failed: %v\n  Monnify says: %q", err, monnify.Detail(err))
 	}
 	t.Logf("OK: bank %s account %s resolved to %q", bank, acct, name)
 
 	_, err = c.ResolveAccount(ctx, bank, "0000000000")
-	t.Logf("a made-up account answered: %v (not-found=%v)", err, errorsIs(err, payment.ErrAccountNotFound))
+	t.Logf("a made-up account answered: %v (not-found=%v) Monnify says: %q", err, errorsIs(err, payment.ErrAccountNotFound), monnify.Detail(err))
 }
 
 func errorsIs(err, target error) bool {
@@ -113,7 +116,7 @@ func TestLiveReservedAccount(t *testing.T) {
 		CustomerEmail: "livecheck@example.com", BVN: envOr("LIVE_BVN", "22222222226"),
 	})
 	if err != nil {
-		t.Fatalf("reserve failed: %v", err)
+		t.Fatalf("reserve failed: %v\n  Monnify says: %q", err, monnify.Detail(err))
 	}
 	t.Logf("OK: reserved %s at %s (%s) for reference %s", acct.Number, acct.BankName, acct.BankCode, ref)
 
@@ -145,7 +148,7 @@ func TestLiveTransferRequest(t *testing.T) {
 		Destination: payment.Destination{BankCode: bank, AccountNumber: acct, AccountName: name},
 	})
 	if err != nil {
-		t.Fatalf("transfer request failed: %v", err)
+		t.Fatalf("transfer request failed: %v\n  Monnify says: %q", err, monnify.Detail(err))
 	}
 	t.Logf("transfer %s accepted: state=%s detail=%q", ref, st.State, st.Detail)
 	switch st.State {
