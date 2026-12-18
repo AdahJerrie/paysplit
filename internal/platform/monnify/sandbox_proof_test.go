@@ -26,7 +26,7 @@ import (
 // MONNIFY_SOURCE_ACCOUNT, MONNIFY_CONTRACT_CODE. Optional:
 //
 //	LIVE_ENQUIRY_ACCOUNT, LIVE_ENQUIRY_BANK   an account to look up (default: Monnify's documented sandbox sample)
-//	LIVE_BVN                                  a sandbox BVN for the reserved account
+//	LIVE_BVN                                  a sandbox BVN to send with the reserved account (none is sent when unset)
 //	LIVE_TRANSFER=yes                         also send a ₦10 SANDBOX transfer (stays pending while OTP is on)
 func liveClient(t *testing.T) *monnify.Client {
 	t.Helper()
@@ -111,19 +111,23 @@ func TestLiveReservedAccount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	ref := "live-" + nonce(t)
-	acct, err := c.Reserve(ctx, salaryacct.ReserveRequest{
+	// Monnify allows one reserved account per customer email (error R42), so
+	// every run uses a fresh address.
+	email := "livecheck+" + ref + "@example.com"
+	req := salaryacct.ReserveRequest{
 		Reference: ref, AccountName: "PaySplit Live Check", CustomerName: "PaySplit Live Check",
-		CustomerEmail: "livecheck@example.com", BVN: envOr("LIVE_BVN", "22222222226"),
-	})
+		CustomerEmail: email, BVN: os.Getenv("LIVE_BVN"),
+	}
+	if req.BVN == "" {
+		t.Log("no LIVE_BVN set: the request carries no BVN")
+	}
+	acct, err := c.Reserve(ctx, req)
 	if err != nil {
 		t.Fatalf("reserve failed: %v\n  Monnify says: %q", err, monnify.Detail(err))
 	}
 	t.Logf("OK: reserved %s at %s (%s) for reference %s", acct.Number, acct.BankName, acct.BankCode, ref)
 
-	again, err := c.Reserve(ctx, salaryacct.ReserveRequest{
-		Reference: ref, AccountName: "PaySplit Live Check", CustomerName: "PaySplit Live Check",
-		CustomerEmail: "livecheck@example.com", BVN: envOr("LIVE_BVN", "22222222226"),
-	})
+	again, err := c.Reserve(ctx, req)
 	if err != nil || again.Number != acct.Number {
 		t.Fatalf("a repeated reference must return the same account: %+v %v", again, err)
 	}
