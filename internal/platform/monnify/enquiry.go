@@ -21,7 +21,8 @@ type accountResult struct {
 }
 
 // ResolveAccount asks Monnify's Validate Bank Account service for the name a
-// bank holds for an account.
+// bank holds for an account. The v1 path answers "deprecated" (HTTP 422, code
+// 99); v2 takes the same two query parameters.
 //
 // payment.ErrAccountNotFound is returned only when Monnify answers with HTTP
 // 400 or 422, a Monnify response code, and a code other than 99. Monnify
@@ -34,7 +35,7 @@ func (c *Client) ResolveAccount(ctx context.Context, bankCode, accountNumber str
 	if bankCode == "" || accountNumber == "" {
 		return "", errors.New("monnify: bank code and account number are required")
 	}
-	path := "/api/v1/disbursements/account/validate?accountNumber=" + url.QueryEscape(accountNumber) + "&bankCode=" + url.QueryEscape(bankCode)
+	path := "/api/v2/disbursements/account/validate?accountNumber=" + url.QueryEscape(accountNumber) + "&bankCode=" + url.QueryEscape(bankCode)
 	status, env, err := c.call(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return "", fmt.Errorf("monnify: name enquiry: %w", err)

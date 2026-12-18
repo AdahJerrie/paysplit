@@ -74,9 +74,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(f.transfer(f.last))
 		case r.URL.Path == "/api/v2/disbursements/single/summary" && r.Method == http.MethodGet:
 			reply(f.status(r.URL.Query().Get("reference")))
-		case r.URL.Path == "/api/v1/disbursements/account/validate" && r.Method == http.MethodGet:
+		case r.URL.Path == "/api/v2/disbursements/account/validate" && r.Method == http.MethodGet:
 			q := r.URL.Query()
 			reply(f.validate(q.Get("accountNumber"), q.Get("bankCode")))
+		case r.URL.Path == "/api/v1/disbursements/account/validate":
+			// What the real sandbox answered on 2026-12-18.
+			reply(422, `{"requestSuccessful":false,"responseMessage":"This API endpoint has been deprecated and is no longer available. Please migrate to the more secure endpoint: /api/v2/disbursements/account/validate","responseCode":"99"}`)
 		default:
 			reply(404, ``)
 		}
@@ -596,5 +599,16 @@ func TestProviderMessageIsAvailableButNeverInTheErrorText(t *testing.T) {
 	}
 	if monnify.Detail(errors.New("plain")) != "" {
 		t.Fatal("no detail for a plain error")
+	}
+}
+
+func TestResolveAccountDoesNotUseTheDeprecatedV1Endpoint(t *testing.T) {
+	f := &fake{validate: func(a, b string) (int, string) {
+		return 200, ok(`{"accountNumber":"` + a + `","accountName":"ADA OBI","bankCode":"` + b + `","bankName":"GTBank"}`)
+	}}
+	c, _ := setup(t, f, nil)
+	name, err := c.ResolveAccount(context.Background(), "058", acctNo)
+	if err != nil || name != "ADA OBI" {
+		t.Fatalf("%q %v: the client must call /api/v2, because v1 now answers 422 'deprecated'", name, err)
 	}
 }
