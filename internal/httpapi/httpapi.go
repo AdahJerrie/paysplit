@@ -61,6 +61,9 @@ type Deps struct {
 	// CookieSecure marks the session cookie Secure (always true in production;
 	// false only for local http).
 	CookieSecure bool
+	// CrossSiteCookie sends the session cookie as SameSite=None, for a web app
+	// on a different site. Off (Lax) by default. Only valid with CookieSecure.
+	CrossSiteCookie bool
 	// SessionTTL is the cookie lifetime; it should match the identity service.
 	SessionTTL time.Duration
 	// Edge adds CORS, the cross-site write check and rate limits in front of

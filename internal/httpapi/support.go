@@ -162,16 +162,23 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+func (h *handlers) sameSite() http.SameSite {
+	if h.CrossSiteCookie && h.CookieSecure {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteLaxMode
+}
+
 func (h *handlers) setSession(w http.ResponseWriter, token string) {
 	ttl := h.SessionTTL
 	if ttl == 0 {
 		ttl = identity.DefaultConfig().SessionTTL
 	}
 	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: token, Path: "/", HttpOnly: true,
-		Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: time.Now().Add(ttl), MaxAge: int(ttl.Seconds())})
+		Secure: h.CookieSecure, SameSite: h.sameSite(), Expires: time.Now().Add(ttl), MaxAge: int(ttl.Seconds())})
 }
 
 func (h *handlers) clearSession(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true,
-		Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+		Secure: h.CookieSecure, SameSite: h.sameSite(), MaxAge: -1})
 }

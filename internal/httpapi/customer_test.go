@@ -195,6 +195,27 @@ func TestCookieIsNotSecureOnlyWhenConfiguredSo(t *testing.T) {
 	}
 }
 
+func TestCrossSiteCookieIsSameSiteNoneOnlyWhenAskedAndSecure(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		secure, cross bool
+		want          http.SameSite
+	}{
+		{"default", true, false, http.SameSiteLaxMode},
+		{"asked and secure", true, true, http.SameSiteNoneMode},
+		{"asked but not secure: browsers reject None without Secure", false, true, http.SameSiteLaxMode},
+	} {
+		id := &idFake{principal: identity.Principal{UserID: "u-session", EmailVerified: true},
+			loginRes: identity.LoginResult{Token: "SECRET-TOKEN", UserID: "u-session"}}
+		r := &rig{id: id, h: httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{}, Identity: id,
+			CookieSecure: tc.secure, CrossSiteCookie: tc.cross})}
+		rec := r.call("POST", "/auth/login", `{"email":"a@b.co","password":"pw"}`, false)
+		if got := rec.Result().Cookies()[0].SameSite; got != tc.want {
+			t.Fatalf("%s: SameSite = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestAuthErrorsMapToStatuses(t *testing.T) {
 	tests := []struct {
 		name   string

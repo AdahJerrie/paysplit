@@ -208,3 +208,23 @@ func TestLoadEdgeSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadCookieSameSite(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.CookieSameSite != "lax" {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{"COOKIE_SAMESITE": "None", "ALLOWED_ORIGINS": "https://app.example.com"}))
+	if err != nil || c.CookieSameSite != "none" {
+		t.Fatalf("none with an origin: %+v %v", c, err)
+	}
+	for name, vars := range map[string]map[string]string{
+		"none without origins": {"COOKIE_SAMESITE": "none"},
+		"none without secure":  {"COOKIE_SAMESITE": "none", "ALLOWED_ORIGINS": "https://app.example.com", "COOKIE_SECURE": "false"},
+		"unknown value":        {"COOKIE_SAMESITE": "strict-ish"},
+	} {
+		if _, err := config.Load(env(vars)); err == nil || !strings.Contains(err.Error(), "COOKIE_SAMESITE") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}

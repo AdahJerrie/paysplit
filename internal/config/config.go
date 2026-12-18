@@ -55,6 +55,11 @@ type Config struct {
 
 	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
 	CookieSecure bool
+	// CookieSameSite is "lax" (default) or "none". None lets a web app on a
+	// different site send the session cookie; it needs COOKIE_SECURE and a
+	// non-empty ALLOWED_ORIGINS, because only the origin check then stands
+	// between a foreign page and a write.
+	CookieSameSite string
 }
 
 // EmailEnabled reports whether the email settings were given.
@@ -168,6 +173,17 @@ func Load(getenv func(string) string) (Config, error) {
 		c.CookieSecure = false
 	default:
 		problems = append(problems, "COOKIE_SECURE must be true or false")
+	}
+	c.CookieSameSite = "lax"
+	switch v := strings.ToLower(clean(getenv("COOKIE_SAMESITE"))); v {
+	case "", "lax":
+	case "none":
+		if !c.CookieSecure || len(c.AllowedOrigins) == 0 {
+			problems = append(problems, "COOKIE_SAMESITE=none needs COOKIE_SECURE=true and ALLOWED_ORIGINS set")
+		}
+		c.CookieSameSite = "none"
+	default:
+		problems = append(problems, "COOKIE_SAMESITE must be lax or none")
 	}
 	if c.Port == "" {
 		c.Port = "8080"
