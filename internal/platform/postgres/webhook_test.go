@@ -732,7 +732,10 @@ func TestConcurrentPayInsDoNotDeadlockASmallPool(t *testing.T) {
 		}))
 
 	const n = 12
-	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+	// A real deadlock never finishes, so any limit finds it; the limit is wide
+	// because each pay-in makes dozens of round trips and a remote test
+	// database (Neon) answers in hundreds of milliseconds.
+	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Minute)
 	defer cancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, n)

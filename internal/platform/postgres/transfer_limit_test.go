@@ -10,15 +10,20 @@ import (
 
 // age moves every line of one execution out of or inside the 24-hour window,
 // or into a final status. The guard triggers forbid this by design, so the
-// test steps around them with session_replication_role (superuser only).
+// test switches the guard trigger off inside one transaction.
 func (f svcFixture) rewrite(t *testing.T, set string, executionID string) {
 	t.Helper()
 	tx, err := f.pool.Begin(f.ctx)
 	must(t, err)
 	defer tx.Rollback(f.ctx)
-	_, err = tx.Exec(f.ctx, `SET LOCAL session_replication_role = replica`)
+	// The guard trigger forbids these edits, so switch it off for this one
+	// transaction. (session_replication_role needs a superuser, which managed
+	// databases such as Neon do not give; owning the table is enough here.)
+	_, err = tx.Exec(f.ctx, `ALTER TABLE execution_lines DISABLE TRIGGER execution_lines_guard`)
 	must(t, err)
 	_, err = tx.Exec(f.ctx, `UPDATE execution_lines SET `+set+` WHERE execution_id = $1::uuid`, executionID)
+	must(t, err)
+	_, err = tx.Exec(f.ctx, `ALTER TABLE execution_lines ENABLE TRIGGER execution_lines_guard`)
 	must(t, err)
 	must(t, tx.Commit(f.ctx))
 }
