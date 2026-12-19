@@ -1,6 +1,7 @@
 .env
 .env.*
-!.env.example.postman/
+!.env.example
+.postman/
 .postman/
 postman/globals/
 postman/environments/

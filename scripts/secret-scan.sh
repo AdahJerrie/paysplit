@@ -53,6 +53,8 @@ scan 'gh[pousr]_[A-Za-z0-9]{36}' .
 # 3. A real value assigned to one of the variables that must stay out of the
 #    repository. An empty value (.env.example) and a placeholder are fine.
 while IFS= read -r line; do
+	# A file with CRLF endings would otherwise make every empty value look set.
+	line=${line%$'\r'}
 	value=${line#*=}
 	case "$value" in
 	'' | '...' | '<'*'>' | 'your-'* | 'changeme'*) continue ;;
