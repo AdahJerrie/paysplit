@@ -125,7 +125,9 @@ func New(d Deps) http.Handler {
 	if d.Salary != nil && d.Identity != nil {
 		h.salaryRoutes(mux)
 	}
-	return d.Edge.wrap(mux, h)
+	// secured is outermost: every answer, the edge's own refusals included,
+	// carries the security headers and knows which client asked.
+	return secured(d.Edge.wrap(mux, h), d.Edge.TrustedProxyHops)
 }
 
 type handlers struct{ Deps }
