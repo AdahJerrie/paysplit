@@ -307,3 +307,30 @@ func TestThePlatformAccountsAreNotCappedAtZero(t *testing.T) {
 		t.Fatalf("in-flight = %d", got)
 	}
 }
+
+// Restoring a backup loads journals and postings with the timestamps the dump
+// carries, and row triggers fire during COPY. The guard above must let that
+// through, or a restore fails until somebody knows to disable the trigger.
+func TestARestoreShapedLoadIsAccepted(t *testing.T) {
+	f := setup(t)
+	journalID, ref := newID(t, f), newID(t, f)
+	const when = "2026-01-02T03:04:05Z"
+	must(t, postgres.RunInTx(f.ctx, f.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(f.ctx,
+			`INSERT INTO journals (id, reference, event, created_at) VALUES ($1, $2, 'pay_in', $3)`,
+			journalID, ref, when); err != nil {
+			return err
+		}
+		for _, p := range []struct{ account, direction string }{{f.psp, "debit"}, {f.salary, "credit"}} {
+			if _, err := tx.Exec(f.ctx,
+				`INSERT INTO postings (journal_id, account_id, direction, amount_kobo, currency, created_at)
+				 VALUES ($1, $2, $3, 2500, 'NGN', $4)`, journalID, p.account, p.direction, when); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	if got := balance(t, f, f.salary); got < 2500 {
+		t.Fatalf("the restored postings did not land: salary = %d", got)
+	}
+}
