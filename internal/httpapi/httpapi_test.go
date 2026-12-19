@@ -156,3 +156,27 @@ func TestLogsCarryNoBodyOrSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyTheActiveProvidersWebhookRouteExists(t *testing.T) {
+	wh := &whFake{res: webhook.Result{Kind: webhook.KindPayIn}}
+	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: wh, WebhookProvider: "hepaid", WebhookSignatureHeader: "HePaid-Signature"})
+
+	req := httptest.NewRequest("POST", "/webhooks/hepaid", strings.NewReader(`{}`))
+	req.Header.Set("HePaid-Signature", "t=1,v1=abc")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || wh.sig != "t=1,v1=abc" || wh.n != 1 {
+		t.Fatalf("hepaid route: %d sig=%q calls=%d", rec.Code, wh.sig, wh.n)
+	}
+	// The other provider's route is not served, so its webhooks are not accepted.
+	if rec := do(t, h, "POST", "/webhooks/monnify", []byte(`{}`), "x"); rec.Code != 404 || wh.n != 1 {
+		t.Fatalf("monnify route on a hepaid server: %d calls=%d", rec.Code, wh.n)
+	}
+	// A signature in the wrong header is not read.
+	wh2 := &whFake{}
+	h2 := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: wh2, WebhookProvider: "hepaid", WebhookSignatureHeader: "HePaid-Signature"})
+	do(t, h2, "POST", "/webhooks/hepaid", []byte(`{}`), "wrong-header")
+	if wh2.sig != "" {
+		t.Fatalf("read the signature from the wrong header: %q", wh2.sig)
+	}
+}

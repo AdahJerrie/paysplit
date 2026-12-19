@@ -35,7 +35,13 @@ type WebhookService interface {
 type Deps struct {
 	DB      Pinger
 	Webhook WebhookService
-	Log     *slog.Logger
+	// WebhookProvider names the provider whose webhooks Webhook handles. The
+	// route is POST /webhooks/<name> and the signature is read from
+	// WebhookSignatureHeader. Both default to Monnify's. Only the active
+	// provider's route exists, so a webhook for the other one is a 404.
+	WebhookProvider        string
+	WebhookSignatureHeader string
+	Log                    *slog.Logger
 	// Identity and Catalog are optional: their routes exist only when set.
 	Identity Identity
 	Catalog  Catalog
@@ -79,7 +85,13 @@ func New(d Deps) http.Handler {
 	h := &handlers{Deps: d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
-	mux.HandleFunc("POST /webhooks/monnify", h.monnifyWebhook)
+	if h.WebhookProvider == "" {
+		h.WebhookProvider = "monnify"
+	}
+	if h.WebhookSignatureHeader == "" {
+		h.WebhookSignatureHeader = SignatureHeader
+	}
+	mux.HandleFunc("POST /webhooks/"+h.WebhookProvider, h.providerWebhook)
 	if d.Identity != nil {
 		h.authRoutes(mux)
 	}
@@ -137,7 +149,7 @@ func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// monnifyWebhook maps the outcome to what the provider should do next:
+// providerWebhook maps the outcome to what the provider should do next:
 //
 //	200  accepted, or already handled (a duplicate): do not resend
 //	400  signed but unusable: resending will not help
@@ -145,7 +157,7 @@ func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
 //	500  we could not process it: resend later
 //
 // Nothing about the body or the error text goes back to the caller.
-func (h *handlers) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
+func (h *handlers) providerWebhook(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBody)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -157,7 +169,7 @@ func (h *handlers) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unreadable body"})
 		return
 	}
-	res, err := h.Webhook.Handle(r.Context(), body, r.Header.Get(SignatureHeader))
+	res, err := h.Webhook.Handle(r.Context(), body, r.Header.Get(h.WebhookSignatureHeader))
 	switch {
 	case err == nil:
 		h.Log.Info("webhook handled", "kind", res.Kind, "duplicate", res.Duplicate)

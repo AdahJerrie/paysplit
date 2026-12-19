@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"paysplit/internal/secret"
 )
@@ -19,11 +20,29 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 
+	// PaymentProvider picks the rail: "monnify" (default while both exist) or
+	// "hepaid". Only the chosen provider's variables are required.
+	PaymentProvider string
+
 	MonnifyBaseURL       string
 	MonnifyAPIKey        string
 	MonnifySecretKey     string
 	MonnifySourceAccount string
 	MonnifyContractCode  string // optional until reserved accounts are created by the app
+
+	// HePaid. The secret key (hp_test_sk_… or hp_live_sk_…) decides the mode;
+	// the webhook secret (whsec_…) is the endpoint's signing secret. The
+	// previous secret is accepted too while one is being rotated.
+	HepaidBaseURL               string
+	HepaidSecretKey             string
+	HepaidWebhookSecret         string
+	HepaidWebhookSecretPrevious string
+	HepaidWebhookTolerance      time.Duration
+
+	// AllowLivePayments must be true (ALLOW_LIVE_PAYMENTS=yes) before the
+	// process will start with a live key or a non-sandbox Monnify address, so
+	// real money can only move on purpose.
+	AllowLivePayments bool
 
 	// Email is optional as a group: set all three or none. With none, email
 	// jobs stay pending in the outbox.
@@ -81,14 +100,26 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return v
 	}
-	c := Config{
-		DatabaseURL:          need("DATABASE_URL"),
-		MonnifyBaseURL:       need("MONNIFY_BASE_URL"),
-		MonnifyAPIKey:        need("MONNIFY_API_KEY"),
-		MonnifySecretKey:     need("MONNIFY_SECRET_KEY"),
-		MonnifySourceAccount: need("MONNIFY_SOURCE_ACCOUNT"),
-		MonnifyContractCode:  clean(getenv("MONNIFY_CONTRACT_CODE")),
-		Port:                 clean(getenv("PORT")),
+	c := Config{DatabaseURL: need("DATABASE_URL"), Port: clean(getenv("PORT"))}
+
+	c.PaymentProvider = strings.ToLower(clean(getenv("PAYMENT_PROVIDER")))
+	switch c.PaymentProvider {
+	case "":
+		c.PaymentProvider = "monnify"
+		fallthrough
+	case "monnify":
+		c.MonnifyBaseURL = need("MONNIFY_BASE_URL")
+		c.MonnifyAPIKey = need("MONNIFY_API_KEY")
+		c.MonnifySecretKey = need("MONNIFY_SECRET_KEY")
+		c.MonnifySourceAccount = need("MONNIFY_SOURCE_ACCOUNT")
+		c.MonnifyContractCode = clean(getenv("MONNIFY_CONTRACT_CODE"))
+	case "hepaid":
+		c.HepaidBaseURL = strings.TrimRight(need("HEPAID_BASE_URL"), "/")
+		c.HepaidSecretKey = need("HEPAID_SECRET_KEY")
+		c.HepaidWebhookSecret = need("HEPAID_WEBHOOK_SECRET")
+		c.HepaidWebhookSecretPrevious = clean(getenv("HEPAID_WEBHOOK_SECRET_PREVIOUS"))
+	default:
+		problems = append(problems, "PAYMENT_PROVIDER must be monnify or hepaid")
 	}
 	c.ResendAPIKey = clean(getenv("RESEND_API_KEY"))
 	c.EmailFrom = clean(getenv("EMAIL_FROM"))
@@ -118,8 +149,8 @@ func Load(getenv func(string) string) (Config, error) {
 	case "", "false", "0":
 	case "true", "1":
 		c.KYCSandboxApprove = true
-		if u, err := url.Parse(c.MonnifyBaseURL); err != nil || !strings.Contains(strings.ToLower(u.Hostname()), "sandbox") {
-			problems = append(problems, "KYC_SANDBOX_APPROVE may only be true when MONNIFY_BASE_URL is a sandbox address")
+		if !c.TestRail() {
+			problems = append(problems, "KYC_SANDBOX_APPROVE may only be true when the payment provider is in test mode (a Monnify sandbox address or an hp_test_ HePaid key)")
 		}
 	default:
 		problems = append(problems, "KYC_SANDBOX_APPROVE must be true or false")
@@ -196,6 +227,19 @@ func Load(getenv func(string) string) (Config, error) {
 			problems = append(problems, "MONNIFY_BASE_URL must be an http(s) URL")
 		}
 	}
+	if c.PaymentProvider == "hepaid" {
+		c.checkHepaid(getenv, &problems)
+	}
+	switch strings.ToLower(clean(getenv("ALLOW_LIVE_PAYMENTS"))) {
+	case "", "no", "false", "0":
+	case "yes", "true", "1":
+		c.AllowLivePayments = true
+	default:
+		problems = append(problems, "ALLOW_LIVE_PAYMENTS must be yes or no")
+	}
+	if !c.TestRail() && !c.AllowLivePayments {
+		problems = append(problems, "ALLOW_LIVE_PAYMENTS=yes is required to run against a live payment rail (a live HePaid key or a non-sandbox Monnify address)")
+	}
 	if _, err := secret.ParseKey(getenv(secret.KeyEnv)); err != nil {
 		problems = append(problems, secret.KeyEnv+" must be 32 random bytes, base64 encoded (openssl rand -base64 32)")
 	}
@@ -204,4 +248,54 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("configuration: %s", strings.Join(problems, "; "))
 	}
 	return c, nil
+}
+
+// HepaidMode is "Test" or "Live" from the secret key, or "" when the key is
+// not a HePaid secret key.
+func (c Config) HepaidMode() string {
+	switch {
+	case strings.HasPrefix(c.HepaidSecretKey, "hp_test_sk_"):
+		return "Test"
+	case strings.HasPrefix(c.HepaidSecretKey, "hp_live_sk_"):
+		return "Live"
+	}
+	return ""
+}
+
+// TestRail reports whether the chosen payment provider is in test mode: a
+// HePaid test key, or a Monnify address with "sandbox" in its host name. It is
+// false whenever that cannot be told, so an odd value is treated as live.
+func (c Config) TestRail() bool {
+	if c.PaymentProvider == "hepaid" {
+		return c.HepaidMode() == "Test"
+	}
+	u, err := url.Parse(c.MonnifyBaseURL)
+	return err == nil && strings.Contains(strings.ToLower(u.Hostname()), "sandbox")
+}
+
+func (c *Config) checkHepaid(getenv func(string) string, problems *[]string) {
+	if c.HepaidBaseURL != "" {
+		u, err := url.Parse(c.HepaidBaseURL)
+		local := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "https" && !(u.Scheme == "http" && local)) {
+			*problems = append(*problems, "HEPAID_BASE_URL must be an https URL (http only for localhost)")
+		}
+	}
+	if c.HepaidSecretKey != "" && c.HepaidMode() == "" {
+		*problems = append(*problems, "HEPAID_SECRET_KEY must be a secret key (hp_test_sk_… or hp_live_sk_…), not a public key")
+	}
+	for name, v := range map[string]string{"HEPAID_WEBHOOK_SECRET": c.HepaidWebhookSecret, "HEPAID_WEBHOOK_SECRET_PREVIOUS": c.HepaidWebhookSecretPrevious} {
+		if v != "" && (!strings.HasPrefix(v, "whsec_") || len(v) < 12) {
+			*problems = append(*problems, name+" must be the endpoint's signing secret (starts with whsec_)")
+		}
+	}
+	c.HepaidWebhookTolerance = 5 * time.Minute
+	if raw := clean(getenv("HEPAID_WEBHOOK_TOLERANCE")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 30*time.Second || d > time.Hour {
+			*problems = append(*problems, "HEPAID_WEBHOOK_TOLERANCE must be a duration from 30s to 1h, such as 5m")
+			return
+		}
+		c.HepaidWebhookTolerance = d
+	}
 }

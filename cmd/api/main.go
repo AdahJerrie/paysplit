@@ -32,7 +32,6 @@ import (
 	"paysplit/internal/notifications"
 	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/bytid"
-	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
 	"paysplit/internal/profile"
@@ -89,18 +88,12 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("database unreachable: %w", err)
 	}
 
-	// Async on: Monnify answers "pending" at once and the webhook settles the line.
-	payments, err := monnify.NewClient(monnify.Config{
-		BaseURL: cfg.MonnifyBaseURL, APIKey: cfg.MonnifyAPIKey, SecretKey: cfg.MonnifySecretKey,
-		SourceAccountNumber: cfg.MonnifySourceAccount, ContractCode: cfg.MonnifyContractCode, Async: true,
-	})
+	rl, err := buildRail(cfg)
 	if err != nil {
 		return err
 	}
-	parser, err := monnify.NewParser(cfg.MonnifySecretKey)
-	if err != nil {
-		return err
-	}
+	payments, parser := rl.Payments, rl.Parser
+	log.Info("payment provider", "provider", rl.Name, "mode", rl.Mode)
 
 	clock := systemClock{}
 	splitSvc := split.NewService(postgres.NewSplitStore(pool), clock).
@@ -158,7 +151,7 @@ func run(log *slog.Logger) error {
 	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
 	auditor := access.StoreAuditor{Store: idStore}
 	catSvc := &catalog.Service{
-		Store: postgres.NewCatalogStore(pool), Cipher: cipher, Names: payments,
+		Store: postgres.NewCatalogStore(pool), Cipher: cipher, Names: rl.Names,
 		Guard: access.Guard{KYC: tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor},
 		AuditFailed: func(a audit.Action, err error) {
 			log.Error("audit write failed", "action", string(a), "error", err.Error())
@@ -185,17 +178,18 @@ func run(log *slog.Logger) error {
 		log.Warn("KYC_SANDBOX_APPROVE is on: users can skip the liveness check (sandbox only)")
 	}
 
-	var salary httpapi.SalaryAccounts // stays a nil interface without a contract code or the KYC vault
-	if cfg.MonnifyContractCode != "" {
+	var salary httpapi.SalaryAccounts // stays a nil interface when the provider cannot reserve accounts
+	if rl.Salary != nil {
 		salary = &salaryacct.Service{
-			Gate: access.Guard{KYC: tracker, Audit: auditor}, Provider: payments, Store: postgres.NewSalaryStore(pool),
+			Gate: access.Guard{KYC: tracker, Audit: auditor}, Provider: rl.Salary, ProviderName: rl.Name,
+			Store: postgres.NewSalaryStore(pool).ForProvider(rl.Name),
 			Vault: postgres.NewIdentifierVault(pool), Cipher: cipher, Customers: users, Audit: audit.Recorder{Sink: auditor},
 			AuditFailed: func(a audit.Action, err error) {
 				log.Error("audit write failed", "action", string(a), "error", err.Error())
 			},
 		}
 	} else {
-		log.Warn("MONNIFY_CONTRACT_CODE is not set: salary account endpoints are off")
+		log.Warn(rl.SalaryOffReason)
 	}
 
 	var dashSalary dashboard.Salary = noSalaryAccounts{}
@@ -222,7 +216,7 @@ func run(log *slog.Logger) error {
 	srv := &http.Server{
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
-			DB: pool, Webhook: webhookSvc, Log: log, Identity: idSvc, Catalog: catSvc,
+			DB: pool, Webhook: webhookSvc, WebhookProvider: rl.Name, WebhookSignatureHeader: rl.WebhookSignatureHeader, Log: log, Identity: idSvc, Catalog: catSvc,
 			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: historySvc,
 			Dashboard: dashSvc, Profiles: profileSvc,
 			Transactions:  txSvc,
