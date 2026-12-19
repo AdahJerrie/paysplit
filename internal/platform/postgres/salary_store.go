@@ -16,18 +16,18 @@ import (
 type SalaryStore struct {
 	pool *pgxpool.Pool
 	q    *sqlcgen.Queries
-	// provider is recorded with each new account. Monnify unless changed.
+	// provider is recorded with each new account. HePaid unless changed.
 	provider string
 }
 
 var _ salaryacct.Store = (*SalaryStore)(nil)
 
 func NewSalaryStore(pool *pgxpool.Pool) *SalaryStore {
-	return &SalaryStore{pool: pool, q: sqlcgen.New(pool), provider: "monnify"}
+	return &SalaryStore{pool: pool, q: sqlcgen.New(pool), provider: "hepaid"}
 }
 
-// ForProvider returns a store that records the given provider name ("monnify"
-// or "hepaid") with the accounts it creates.
+// ForProvider returns a store that records the given provider name ("hepaid"; "monnify"
+// survives only on rows written before it was retired) with the accounts it creates.
 func (s *SalaryStore) ForProvider(name string) *SalaryStore {
 	c := *s
 	c.provider = name

@@ -20,17 +20,7 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 
-	// PaymentProvider picks the rail: "monnify" (default while both exist) or
-	// "hepaid". Only the chosen provider's variables are required.
-	PaymentProvider string
-
-	MonnifyBaseURL       string
-	MonnifyAPIKey        string
-	MonnifySecretKey     string
-	MonnifySourceAccount string
-	MonnifyContractCode  string // optional until reserved accounts are created by the app
-
-	// HePaid. The secret key (hp_test_sk_… or hp_live_sk_…) decides the mode;
+	// HePaid is the payment provider. The secret key (hp_test_sk_… or hp_live_sk_…) decides the mode;
 	// the webhook secret (whsec_…) is the endpoint's signing secret. The
 	// previous secret is accepted too while one is being rotated.
 	HepaidBaseURL               string
@@ -42,14 +32,12 @@ type Config struct {
 	// ReconcileMinAge is how old a pending transfer must be before the sweep
 	// asks the provider about it, and ReconcileEvery is the time between
 	// sweeps. The sweep is what settles transfers when no webhook arrives, so
-	// HePaid defaults to 10s and 15s; Monnify keeps 5m and 5m (a webhook
-	// normally gets there first).
+	// the defaults are short: 10s and 15s.
 	ReconcileMinAge time.Duration
 	ReconcileEvery  time.Duration
 
 	// AllowLivePayments must be true (ALLOW_LIVE_PAYMENTS=yes) before the
-	// process will start with a live key or a non-sandbox Monnify address, so
-	// real money can only move on purpose.
+	// process will start with a live key, so real money can only move on purpose.
 	AllowLivePayments bool
 
 	// Email is optional as a group: set all three or none. With none, email
@@ -60,7 +48,7 @@ type Config struct {
 
 	// KYC: BytidAPIKey is optional (without it the verification endpoints are
 	// off). KYCSandboxApprove turns on the sandbox-only liveness shortcut and
-	// is refused unless Monnify points at a sandbox.
+	// is refused unless the HePaid key is a test key.
 	BytidBaseURL      string
 	BytidAPIKey       string
 	KYCSandboxApprove bool
@@ -108,26 +96,13 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return v
 	}
-	c := Config{DatabaseURL: need("DATABASE_URL"), Port: clean(getenv("PORT"))}
-
-	c.PaymentProvider = strings.ToLower(clean(getenv("PAYMENT_PROVIDER")))
-	switch c.PaymentProvider {
-	case "":
-		c.PaymentProvider = "monnify"
-		fallthrough
-	case "monnify":
-		c.MonnifyBaseURL = need("MONNIFY_BASE_URL")
-		c.MonnifyAPIKey = need("MONNIFY_API_KEY")
-		c.MonnifySecretKey = need("MONNIFY_SECRET_KEY")
-		c.MonnifySourceAccount = need("MONNIFY_SOURCE_ACCOUNT")
-		c.MonnifyContractCode = clean(getenv("MONNIFY_CONTRACT_CODE"))
-	case "hepaid":
-		c.HepaidBaseURL = strings.TrimRight(need("HEPAID_BASE_URL"), "/")
-		c.HepaidSecretKey = need("HEPAID_SECRET_KEY")
-		c.HepaidWebhookSecret = need("HEPAID_WEBHOOK_SECRET")
-		c.HepaidWebhookSecretPrevious = clean(getenv("HEPAID_WEBHOOK_SECRET_PREVIOUS"))
-	default:
-		problems = append(problems, "PAYMENT_PROVIDER must be monnify or hepaid")
+	c := Config{
+		DatabaseURL:                 need("DATABASE_URL"),
+		Port:                        clean(getenv("PORT")),
+		HepaidBaseURL:               strings.TrimRight(need("HEPAID_BASE_URL"), "/"),
+		HepaidSecretKey:             need("HEPAID_SECRET_KEY"),
+		HepaidWebhookSecret:         need("HEPAID_WEBHOOK_SECRET"),
+		HepaidWebhookSecretPrevious: clean(getenv("HEPAID_WEBHOOK_SECRET_PREVIOUS")),
 	}
 	c.ResendAPIKey = clean(getenv("RESEND_API_KEY"))
 	c.EmailFrom = clean(getenv("EMAIL_FROM"))
@@ -158,7 +133,7 @@ func Load(getenv func(string) string) (Config, error) {
 	case "true", "1":
 		c.KYCSandboxApprove = true
 		if !c.TestRail() {
-			problems = append(problems, "KYC_SANDBOX_APPROVE may only be true when the payment provider is in test mode (a Monnify sandbox address or an hp_test_ HePaid key)")
+			problems = append(problems, "KYC_SANDBOX_APPROVE may only be true with a HePaid test key (hp_test_sk_…)")
 		}
 	default:
 		problems = append(problems, "KYC_SANDBOX_APPROVE must be true or false")
@@ -230,18 +205,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if n, err := strconv.Atoi(c.Port); err != nil || n < 1 || n > 65535 {
 		problems = append(problems, "PORT must be a number from 1 to 65535")
 	}
-	if c.MonnifyBaseURL != "" {
-		if u, err := url.Parse(c.MonnifyBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			problems = append(problems, "MONNIFY_BASE_URL must be an http(s) URL")
-		}
-	}
-	if c.PaymentProvider == "hepaid" {
-		c.checkHepaid(getenv, &problems)
-	}
-	c.ReconcileMinAge, c.ReconcileEvery = 5*time.Minute, 5*time.Minute
-	if c.PaymentProvider == "hepaid" {
-		c.ReconcileMinAge, c.ReconcileEvery = 10*time.Second, 15*time.Second
-	}
+	c.checkHepaid(getenv, &problems)
+	c.ReconcileMinAge, c.ReconcileEvery = 10*time.Second, 15*time.Second
 	for name, dst := range map[string]*time.Duration{"RECONCILE_MIN_AGE": &c.ReconcileMinAge, "RECONCILE_INTERVAL": &c.ReconcileEvery} {
 		if raw := clean(getenv(name)); raw != "" {
 			d, err := time.ParseDuration(raw)
@@ -259,8 +224,8 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		problems = append(problems, "ALLOW_LIVE_PAYMENTS must be yes or no")
 	}
-	if !c.TestRail() && !c.AllowLivePayments {
-		problems = append(problems, "ALLOW_LIVE_PAYMENTS=yes is required to run against a live payment rail (a live HePaid key or a non-sandbox Monnify address)")
+	if c.HepaidMode() == "Live" && !c.AllowLivePayments {
+		problems = append(problems, "ALLOW_LIVE_PAYMENTS=yes is required to run with a live HePaid key")
 	}
 	if _, err := secret.ParseKey(getenv(secret.KeyEnv)); err != nil {
 		problems = append(problems, secret.KeyEnv+" must be 32 random bytes, base64 encoded (openssl rand -base64 32)")
@@ -284,16 +249,9 @@ func (c Config) HepaidMode() string {
 	return ""
 }
 
-// TestRail reports whether the chosen payment provider is in test mode: a
-// HePaid test key, or a Monnify address with "sandbox" in its host name. It is
-// false whenever that cannot be told, so an odd value is treated as live.
-func (c Config) TestRail() bool {
-	if c.PaymentProvider == "hepaid" {
-		return c.HepaidMode() == "Test"
-	}
-	u, err := url.Parse(c.MonnifyBaseURL)
-	return err == nil && strings.Contains(strings.ToLower(u.Hostname()), "sandbox")
-}
+// TestRail reports whether the payment provider is in test mode (a HePaid test
+// key). It is false whenever that cannot be told, so an odd value is treated as live.
+func (c Config) TestRail() bool { return c.HepaidMode() == "Test" }
 
 func (c *Config) checkHepaid(getenv func(string) string, problems *[]string) {
 	if c.HepaidBaseURL != "" {

@@ -46,14 +46,6 @@ import (
 	"paysplit/internal/worker"
 )
 
-// noSalaryAccounts stands in for the salary service when it is switched off, so
-// the dashboard simply shows no salary account.
-type noSalaryAccounts struct{}
-
-func (noSalaryAccounts) Get(context.Context, identity.Principal) (salaryacct.Account, error) {
-	return salaryacct.Account{}, salaryacct.ErrNotFound
-}
-
 type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
@@ -180,24 +172,15 @@ func run(log *slog.Logger) error {
 		log.Warn("KYC_SANDBOX_APPROVE is on: users can skip the liveness check (sandbox only)")
 	}
 
-	var salary httpapi.SalaryAccounts // stays a nil interface when the provider cannot reserve accounts
-	if rl.Salary != nil {
-		salary = &salaryacct.Service{
-			Gate: access.Guard{KYC: tracker, Audit: auditor}, Provider: rl.Salary, ProviderName: rl.Name,
-			Store: postgres.NewSalaryStore(pool).ForProvider(rl.Name),
-			Vault: postgres.NewIdentifierVault(pool), Cipher: cipher, Customers: users, Audit: audit.Recorder{Sink: auditor},
-			AuditFailed: func(a audit.Action, err error) {
-				log.Error("audit write failed", "action", string(a), "error", err.Error())
-			},
-		}
-	} else {
-		log.Warn(rl.SalaryOffReason)
+	salary := &salaryacct.Service{
+		Gate: access.Guard{KYC: tracker, Audit: auditor}, Provider: rl.Salary, ProviderName: rl.Name,
+		Store: postgres.NewSalaryStore(pool).ForProvider(rl.Name),
+		Vault: postgres.NewIdentifierVault(pool), Cipher: cipher, Customers: users, Audit: audit.Recorder{Sink: auditor},
+		AuditFailed: func(a audit.Action, err error) {
+			log.Error("audit write failed", "action", string(a), "error", err.Error())
+		},
 	}
-
-	var dashSalary dashboard.Salary = noSalaryAccounts{}
-	if salary != nil {
-		dashSalary = salary
-	}
+	dashSalary := dashboard.Salary(salary)
 	profileSvc := &profile.Service{Store: postgres.NewProfileStore(pool)}
 	historySvc := &history.Service{Store: postgres.NewHistoryStore(pool)}
 	dashSvc := &dashboard.Service{

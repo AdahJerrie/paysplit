@@ -1,5 +1,5 @@
 // Package payment is the port to a payment provider. The core depends on this
-// interface only; a vendor adapter (internal/platform/monnify) implements it.
+// interface only; a vendor adapter (internal/platform/hepaid) implements it.
 package payment
 
 import (

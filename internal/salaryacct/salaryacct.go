@@ -2,7 +2,7 @@
 // gives their employer. Money paid into it arrives by webhook and is credited
 // to that user (the account reference is the user id).
 //
-// It has no database or HTTP code: the provider (Monnify), the store, the
+// It has no database or HTTP code: the provider (HePaid), the store, the
 // identity vault and the user directory are interfaces defined here.
 package salaryacct
 
@@ -45,7 +45,7 @@ type ReserveRequest struct {
 	CustomerName  string
 	CustomerEmail string
 	BVN           string // set when the verified identifier is a BVN
-	NIN           string // set when it is a NIN (Monnify takes either)
+	NIN           string // set when it is a NIN (HePaid takes either)
 }
 
 // Provider reserves accounts. Reserve must return the existing account when
@@ -91,7 +91,7 @@ type Service struct {
 	// AuditFailed is told when the audit write fails; the account is already
 	// created by then, so it is reported and not returned.
 	AuditFailed func(audit.Action, error)
-	// ProviderName is written to the audit record ("monnify", "hepaid").
+	// ProviderName is written to the audit record ("hepaid").
 	ProviderName string
 }
 

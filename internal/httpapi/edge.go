@@ -165,7 +165,7 @@ func strict(r *http.Request) bool {
 }
 
 // exempt paths are never limited: the health check is polled by the platform
-// and the webhook comes from Monnify, which is checked by its signature.
+// and the webhook comes from the payment provider, which is checked by its signature.
 func exempt(p string) bool { return p == "/health" || strings.HasPrefix(p, "/webhooks/") }
 
 func (e Edge) wrap(next http.Handler, h *handlers) http.Handler {

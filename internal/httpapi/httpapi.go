@@ -14,12 +14,12 @@ import (
 	"paysplit/internal/webhook"
 )
 
-// maxWebhookBody is far above any real Monnify event; a larger body is refused
+// maxWebhookBody is far above any real provider event; a larger body is refused
 // before it is read in full.
 const maxWebhookBody = 1 << 20
 
-// SignatureHeader is the header Monnify signs webhook bodies with.
-const SignatureHeader = "monnify-signature"
+// SignatureHeader is the header HePaid signs webhook bodies with.
+const SignatureHeader = "HePaid-Signature"
 
 // Pinger checks the database is reachable.
 type Pinger interface {
@@ -37,7 +37,7 @@ type Deps struct {
 	Webhook WebhookService
 	// WebhookProvider names the provider whose webhooks Webhook handles. The
 	// route is POST /webhooks/<name> and the signature is read from
-	// WebhookSignatureHeader. Both default to Monnify's. Only the active
+	// WebhookSignatureHeader. Both default to HePaid's. Only the active
 	// provider's route exists, so a webhook for the other one is a 404.
 	WebhookProvider        string
 	WebhookSignatureHeader string
@@ -86,7 +86,7 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
 	if h.WebhookProvider == "" {
-		h.WebhookProvider = "monnify"
+		h.WebhookProvider = "hepaid"
 	}
 	if h.WebhookSignatureHeader == "" {
 		h.WebhookSignatureHeader = SignatureHeader

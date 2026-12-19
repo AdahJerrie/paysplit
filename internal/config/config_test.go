@@ -13,9 +13,9 @@ var key = base64.StdEncoding.EncodeToString(make([]byte, 32))
 
 func env(over map[string]string) func(string) string {
 	m := map[string]string{
-		"DATABASE_URL": "postgres://u:pw@h/db", "MONNIFY_BASE_URL": "https://sandbox.monnify.com",
-		"MONNIFY_API_KEY": "MK_TEST_X", "MONNIFY_SECRET_KEY": "sekret", "MONNIFY_SOURCE_ACCOUNT": "1234567890",
-		"FIELD_ENCRYPTION_KEY": key,
+		"DATABASE_URL": "postgres://u:pw@h/db", "FIELD_ENCRYPTION_KEY": key,
+		"HEPAID_BASE_URL": "https://hepaid.example/v1", "HEPAID_SECRET_KEY": "hp_test_sk_abcdef123456",
+		"HEPAID_WEBHOOK_SECRET": "whsec_0123456789abcdef",
 	}
 	for k, v := range over {
 		m[k] = v
@@ -25,33 +25,31 @@ func env(over map[string]string) func(string) string {
 
 func TestLoadDefaultsAndTrimming(t *testing.T) {
 	c, err := config.Load(env(map[string]string{
-		"MONNIFY_API_KEY": "  MK_TEST_X\r\n", "MONNIFY_BASE_URL": "https://sandbox.monnify.com\r", "DATABASE_URL": "\tpostgres://u:pw@h/db ",
-		"FIELD_ENCRYPTION_KEY": key + "\r\n", "MONNIFY_CONTRACT_CODE": "123\r",
+		"HEPAID_SECRET_KEY": "  hp_test_sk_abcdef123456\r\n", "HEPAID_BASE_URL": "https://hepaid.example/v1\r", "DATABASE_URL": "\tpostgres://u:pw@h/db ",
+		"FIELD_ENCRYPTION_KEY": key + "\r\n", "HEPAID_WEBHOOK_SECRET": "whsec_0123456789abcdef\r",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != "8080" || c.MonnifyAPIKey != "MK_TEST_X" || c.MonnifyBaseURL != "https://sandbox.monnify.com" ||
-		c.DatabaseURL != "postgres://u:pw@h/db" || c.MonnifyContractCode != "123" {
+	if c.Port != "8080" || c.HepaidSecretKey != "hp_test_sk_abcdef123456" || c.HepaidBaseURL != "https://hepaid.example/v1" ||
+		c.DatabaseURL != "postgres://u:pw@h/db" || c.HepaidWebhookSecret != "whsec_0123456789abcdef" ||
+		c.HepaidMode() != "Test" || !c.TestRail() || c.HepaidWebhookTolerance != 5*time.Minute {
 		t.Fatalf("%+v", c)
 	}
 }
 
 func TestLoadListsEveryProblemWithoutValues(t *testing.T) {
 	_, err := config.Load(func(k string) string {
-		return map[string]string{"MONNIFY_SECRET_KEY": "super-secret-value", "MONNIFY_BASE_URL": "ftp://x", "PORT": "abc", "FIELD_ENCRYPTION_KEY": "short"}[k]
+		return map[string]string{"HEPAID_WEBHOOK_SECRET": "super-secret-value", "HEPAID_BASE_URL": "ftp://x", "PORT": "abc", "FIELD_ENCRYPTION_KEY": "short"}[k]
 	})
 	if err == nil {
 		t.Fatal("must fail")
 	}
 	msg := err.Error()
-	for _, want := range []string{"DATABASE_URL", "MONNIFY_API_KEY", "MONNIFY_SOURCE_ACCOUNT", "MONNIFY_BASE_URL must be", "PORT must be", "FIELD_ENCRYPTION_KEY"} {
+	for _, want := range []string{"DATABASE_URL", "HEPAID_SECRET_KEY", "HEPAID_BASE_URL must be", "HEPAID_WEBHOOK_SECRET must be", "PORT must be", "FIELD_ENCRYPTION_KEY"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("missing %q in %q", want, msg)
 		}
-	}
-	if strings.Contains(msg, "MONNIFY_SECRET_KEY") {
-		t.Error("a variable that is set must not be reported")
 	}
 	for _, leak := range []string{"super-secret-value", "ftp://x", "short"} {
 		if strings.Contains(msg, leak) {
@@ -61,7 +59,7 @@ func TestLoadListsEveryProblemWithoutValues(t *testing.T) {
 }
 
 func TestLoadRefusesEachMissingRequiredValue(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "MONNIFY_BASE_URL", "MONNIFY_API_KEY", "MONNIFY_SECRET_KEY", "MONNIFY_SOURCE_ACCOUNT", "FIELD_ENCRYPTION_KEY"} {
+	for _, name := range []string{"DATABASE_URL", "HEPAID_BASE_URL", "HEPAID_SECRET_KEY", "HEPAID_WEBHOOK_SECRET", "FIELD_ENCRYPTION_KEY"} {
 		for _, blank := range []string{"", "  ", "\r\n"} {
 			if _, err := config.Load(env(map[string]string{name: blank})); err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("%s=%q: %v", name, blank, err)
@@ -142,22 +140,19 @@ func TestKYCSettings(t *testing.T) {
 	}
 }
 
-func TestSandboxApproveIsRefusedAgainstAnythingButASandbox(t *testing.T) {
-	ok := map[string]string{"KYC_SANDBOX_APPROVE": "true", "MONNIFY_BASE_URL": "https://sandbox.monnify.com"}
-	if c, err := config.Load(env(ok)); err != nil || !c.KYCSandboxApprove {
-		t.Fatalf("sandbox: %+v %v", c, err)
+func TestSandboxApproveIsRefusedUnlessTheKeyIsATestKey(t *testing.T) {
+	if c, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "true"})); err != nil || !c.KYCSandboxApprove {
+		t.Fatalf("test key: %+v %v", c, err)
 	}
-	for _, base := range []string{"https://api.monnify.com", "https://monnify.example", "https://example.com/sandbox"} {
-		_, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "true", "MONNIFY_BASE_URL": base}))
-		if err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
-			t.Errorf("%s accepted: %v", base, err)
-		}
+	_, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "true", "HEPAID_SECRET_KEY": "hp_live_sk_abcdef123456", "ALLOW_LIVE_PAYMENTS": "yes"}))
+	if err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
+		t.Fatalf("live key with the shortcut: %v", err)
 	}
 	if _, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "yes"})); err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
 		t.Fatalf("junk value: %v", err)
 	}
-	if c, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "false", "MONNIFY_BASE_URL": "https://api.monnify.com", "ALLOW_LIVE_PAYMENTS": "yes"})); err != nil || c.KYCSandboxApprove {
-		t.Fatalf("off against production: %+v %v", c, err)
+	if c, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "false", "HEPAID_SECRET_KEY": "hp_live_sk_abcdef123456", "ALLOW_LIVE_PAYMENTS": "yes"})); err != nil || c.KYCSandboxApprove {
+		t.Fatalf("off against live: %+v %v", c, err)
 	}
 }
 
@@ -230,45 +225,6 @@ func TestLoadCookieSameSite(t *testing.T) {
 	}
 }
 
-// hepaidEnv is a complete HePaid setup with no Monnify variables at all.
-func hepaidEnv(over map[string]string) func(string) string {
-	m := map[string]string{
-		"DATABASE_URL": "postgres://u:pw@h/db", "FIELD_ENCRYPTION_KEY": key, "PAYMENT_PROVIDER": "hepaid",
-		"HEPAID_BASE_URL": "https://hepaid.example/v1", "HEPAID_SECRET_KEY": "hp_test_sk_abcdef123456",
-		"HEPAID_WEBHOOK_SECRET": "whsec_0123456789abcdef",
-	}
-	for k, v := range over {
-		m[k] = v
-	}
-	return func(k string) string { return m[k] }
-}
-
-func TestHepaidNeedsNoMonnifyVariables(t *testing.T) {
-	c, err := config.Load(hepaidEnv(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.PaymentProvider != "hepaid" || c.HepaidMode() != "Test" || !c.TestRail() || c.HepaidWebhookTolerance != 5*time.Minute {
-		t.Fatalf("%+v", c)
-	}
-}
-
-func TestMonnifyIsTheDefaultProviderAndStillNeedsItsVariables(t *testing.T) {
-	c, err := config.Load(env(nil))
-	if err != nil || c.PaymentProvider != "monnify" {
-		t.Fatalf("%+v %v", c, err)
-	}
-	_, err = config.Load(func(k string) string {
-		return map[string]string{"DATABASE_URL": "postgres://u:pw@h/db", "FIELD_ENCRYPTION_KEY": key}[k]
-	})
-	if err == nil || !strings.Contains(err.Error(), "MONNIFY_API_KEY") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := config.Load(env(map[string]string{"PAYMENT_PROVIDER": "paystack"})); err == nil || !strings.Contains(err.Error(), "PAYMENT_PROVIDER") {
-		t.Fatalf("unknown provider: %v", err)
-	}
-}
-
 func TestHepaidSettingsAreChecked(t *testing.T) {
 	for name, tc := range map[string]struct {
 		over map[string]string
@@ -288,7 +244,7 @@ func TestHepaidSettingsAreChecked(t *testing.T) {
 		"live flag is a yes or no": {map[string]string{"ALLOW_LIVE_PAYMENTS": "maybe"}, "ALLOW_LIVE_PAYMENTS must be yes or no"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := config.Load(hepaidEnv(tc.over))
+			_, err := config.Load(env(tc.over))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -299,30 +255,26 @@ func TestHepaidSettingsAreChecked(t *testing.T) {
 			}
 		})
 	}
-	if _, err := config.Load(hepaidEnv(map[string]string{"HEPAID_BASE_URL": "http://localhost:9000/v1"})); err != nil {
+	if _, err := config.Load(env(map[string]string{"HEPAID_BASE_URL": "http://localhost:9000/v1"})); err != nil {
 		t.Fatalf("localhost over http: %v", err)
 	}
-	c, err := config.Load(hepaidEnv(map[string]string{"HEPAID_WEBHOOK_TOLERANCE": "2m", "HEPAID_WEBHOOK_SECRET_PREVIOUS": "whsec_previous123456", "HEPAID_BASE_URL": "https://hepaid.example/v1/"}))
+	c, err := config.Load(env(map[string]string{"HEPAID_WEBHOOK_TOLERANCE": "2m", "HEPAID_WEBHOOK_SECRET_PREVIOUS": "whsec_previous123456", "HEPAID_BASE_URL": "https://hepaid.example/v1/"}))
 	if err != nil || c.HepaidWebhookTolerance != 2*time.Minute || c.HepaidWebhookSecretPrevious == "" || c.HepaidBaseURL != "https://hepaid.example/v1" {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
 
-func TestReconcileTimingDefaultsFollowTheProvider(t *testing.T) {
+func TestReconcileTimingDefaultsAreShortAndCanBeSet(t *testing.T) {
 	c, err := config.Load(env(nil))
-	if err != nil || c.ReconcileMinAge != 5*time.Minute || c.ReconcileEvery != 5*time.Minute {
-		t.Fatalf("monnify: %+v %v", c, err)
-	}
-	c, err = config.Load(hepaidEnv(nil))
 	if err != nil || c.ReconcileMinAge != 10*time.Second || c.ReconcileEvery != 15*time.Second {
-		t.Fatalf("hepaid: %+v %v", c, err)
+		t.Fatalf("defaults: %+v %v", c, err)
 	}
-	c, err = config.Load(hepaidEnv(map[string]string{"RECONCILE_MIN_AGE": "30s", "RECONCILE_INTERVAL": "1m"}))
+	c, err = config.Load(env(map[string]string{"RECONCILE_MIN_AGE": "30s", "RECONCILE_INTERVAL": "1m"}))
 	if err != nil || c.ReconcileMinAge != 30*time.Second || c.ReconcileEvery != time.Minute {
 		t.Fatalf("set: %+v %v", c, err)
 	}
 	for _, v := range []string{"1s", "2h", "soon"} {
-		if _, err := config.Load(hepaidEnv(map[string]string{"RECONCILE_INTERVAL": v})); err == nil || !strings.Contains(err.Error(), "RECONCILE_INTERVAL") {
+		if _, err := config.Load(env(map[string]string{"RECONCILE_INTERVAL": v})); err == nil || !strings.Contains(err.Error(), "RECONCILE_INTERVAL") {
 			t.Errorf("%q accepted: %v", v, err)
 		}
 	}
@@ -330,27 +282,13 @@ func TestReconcileTimingDefaultsFollowTheProvider(t *testing.T) {
 
 func TestALiveKeyNeedsAnExplicitYes(t *testing.T) {
 	live := map[string]string{"HEPAID_SECRET_KEY": "hp_live_sk_abcdef123456"}
-	_, err := config.Load(hepaidEnv(live))
+	_, err := config.Load(env(live))
 	if err == nil || !strings.Contains(err.Error(), "ALLOW_LIVE_PAYMENTS=yes is required") {
 		t.Fatalf("live key without the flag: %v", err)
 	}
 	live["ALLOW_LIVE_PAYMENTS"] = "yes"
-	c, err := config.Load(hepaidEnv(live))
+	c, err := config.Load(env(live))
 	if err != nil || c.HepaidMode() != "Live" || c.TestRail() || !c.AllowLivePayments {
 		t.Fatalf("%+v %v", c, err)
-	}
-	// A non-sandbox Monnify address is live too.
-	if _, err := config.Load(env(map[string]string{"MONNIFY_BASE_URL": "https://api.monnify.com"})); err == nil || !strings.Contains(err.Error(), "ALLOW_LIVE_PAYMENTS") {
-		t.Fatalf("live monnify without the flag: %v", err)
-	}
-}
-
-func TestSandboxApproveFollowsTheHepaidMode(t *testing.T) {
-	if c, err := config.Load(hepaidEnv(map[string]string{"KYC_SANDBOX_APPROVE": "true"})); err != nil || !c.KYCSandboxApprove {
-		t.Fatalf("test key: %+v %v", c, err)
-	}
-	_, err := config.Load(hepaidEnv(map[string]string{"KYC_SANDBOX_APPROVE": "true", "HEPAID_SECRET_KEY": "hp_live_sk_abcdef123456", "ALLOW_LIVE_PAYMENTS": "yes"}))
-	if err == nil || !strings.Contains(err.Error(), "KYC_SANDBOX_APPROVE") {
-		t.Fatalf("live key with the shortcut: %v", err)
 	}
 }
