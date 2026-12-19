@@ -1,4 +1,8 @@
-# Monnify sandbox proof
+# Provider proof
+
+> **Monnify was retired in ADR-038.** The runs below are kept as the record of why: its sandbox never got past `PENDING_AUTHORIZATION`. The current provider is HePaid; its runs are at the end of this file. `make live-hepaid` repeats them.
+
+## Monnify (retired)
 
 Run with `make live` (sandbox keys and `MONNIFY_CONTRACT_CODE` in `.env`; `LIVE_TRANSFER=yes make live` also sends a 10 naira transfer). Paste each run below with its date.
 

@@ -13,8 +13,7 @@ One Render web service runs everything (API, transfer worker, email worker, reco
 |---|---|
 | `DATABASE_URL` | Neon, step 1 |
 | `FIELD_ENCRYPTION_KEY` | `openssl rand -base64 32`. Keep a copy somewhere safe: if it is lost, stored beneficiary account numbers cannot be read. |
-| `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_CONTRACT_CODE`, `MONNIFY_SOURCE_ACCOUNT` | Monnify sandbox dashboard (when `PAYMENT_PROVIDER` is unset or `monnify`) |
-| `PAYMENT_PROVIDER=hepaid`, `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY`, `HEPAID_WEBHOOK_SECRET` | HePaid console: API keys, and a webhook endpoint for `https://<service>.onrender.com/webhooks/hepaid` with the events `virtual_account.credited`, `transfer.succeeded`, `transfer.failed`, `transfer.reversed` |
+| `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY`, `HEPAID_WEBHOOK_SECRET` | HePaid console: API keys, and a webhook endpoint for `https://<service>.onrender.com/webhooks/hepaid` with the events `virtual_account.credited`, `transfer.succeeded`, `transfer.failed`, `transfer.reversed` |
 | `BYTID_API_KEY` | Bytid dashboard (test key). Optional; without it the `/kyc` endpoints are off. |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | Optional. Transfer limits per transfer and per 24 hours, in kobo (defaults ₦1m and ₦5m; `0` = off). |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend dashboard. `EMAIL_FROM` looks like `PaySplit <noreply@yourdomain>`. Without a verified domain Resend only delivers to your own address. |
@@ -52,15 +51,17 @@ curl -s $BASE/health                           # {"status":"ok"}
 
 If it says `unavailable`, the database is unreachable from Render: re-check `DATABASE_URL` (direct host, `sslmode=require`). The Render log shows the reason; responses never do.
 
-## 5. Tell Monnify where to send events
+## 5. Tell HePaid where to send events
 
-In the Monnify sandbox dashboard, set the webhook URL for transaction and disbursement events to:
+In the HePaid console, add a webhook endpoint for the events above at:
 
 ```
-https://<your-service>.onrender.com/webhooks/monnify
+https://<your-service>.onrender.com/webhooks/hepaid
 ```
 
-Requests without a valid `monnify-signature` get a 401 and are not recorded.
+and copy its `whsec_…` secret into `HEPAID_WEBHOOK_SECRET`. Requests without a valid `HePaid-Signature` get a 401 and are not recorded.
+
+If the console is not open to you yet, generate a secret yourself (`echo "whsec_$(openssl rand -hex 24)"`) and set the same value on Render and in your local `.env`. Real HePaid webhooks cannot arrive then; pending transfers are settled by the reconciliation sweep, and `make simulate-deposit` stands in for the salary deposit. Replace the secret with the console's once you can register the endpoint.
 
 ## 6. Smoke test
 
@@ -70,11 +71,11 @@ Requests without a valid `monnify-signature` get a 401 and are not recorded.
 curl -s $BASE/health      # {"status":"ok"}
 ```
 
-For the demo, set `BYTID_API_KEY` and `MONNIFY_CONTRACT_CODE`, and leave `KYC_SANDBOX_APPROVE=true` (sandbox only; delete it before using real providers).
+For the demo, set `BYTID_API_KEY`, and leave `KYC_SANDBOX_APPROVE=true` (sandbox only; delete it before using real providers).
 
 ## 7. Free-tier behaviour to know about
 
-- Render free services **sleep after about 15 minutes without traffic**. While asleep the transfer worker, the email worker and the reconciliation sweep are paused. The next request (or a Monnify webhook retry) wakes it and the backlog is processed. For a demo, open `/health` a minute beforehand, or point a free uptime monitor at `/health` every 5 minutes.
+- Render free services **sleep after about 15 minutes without traffic**. While asleep the transfer worker, the email worker and the reconciliation sweep are paused. The next request (or a webhook retry) wakes it and the backlog is processed. For a demo, open `/health` a minute beforehand, or point a free uptime monitor at `/health` every 5 minutes.
 - Neon free also pauses when idle; the first request after a pause is slower.
 
 ## 8. Troubleshooting
@@ -87,4 +88,4 @@ For the demo, set `BYTID_API_KEY` and `MONNIFY_CONTRACT_CODE`, and leave `KYC_SA
 | No emails arrive | Email variables unset (check the start-up warning in the log), sender domain not verified in Resend, or recipient is not your own address. |
 | Everyone gets 429 `rate_limited` | `TRUST_PROXY_HOPS` is unset, so all users share one bucket. See "Rate limits behind Render". |
 | A browser app gets 403 `origin_not_allowed` or a CORS error | The app's origin is not in `ALLOWED_ORIGINS` (exact match, no trailing slash). |
-| Webhooks return 401 | Wrong `MONNIFY_SECRET_KEY`, or the request did not come from Monnify. |
+| Webhooks return 401 | `HEPAID_WEBHOOK_SECRET` differs from the endpoint's secret, the timestamp in the signature is more than 5 minutes off, or the request did not come from HePaid. |

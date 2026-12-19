@@ -1,13 +1,13 @@
 # Live demo script
 
-About ten minutes. It uses the deployed API, the Bytid and Monnify **sandboxes**, and a signed pay-in sent by script, so **no real money moves**. Needs `curl`, `jq` and `openssl`.
+About ten minutes. It uses the deployed API, Bytid's sandbox, HePaid's **test server** and a signed pay-in sent by `make simulate-deposit`, so **no real money moves**. Needs `curl`, `jq` and the repository checked out with a `.env` (`SIMULATE_TARGET_URL`, `HEPAID_WEBHOOK_SECRET`, `HEPAID_SECRET_KEY`).
 
 ## Before you start
 
 - **Wake the server.** Render's free tier sleeps. Open `/health` a minute early.
 - **Email.** Without a verified sending domain, Resend only delivers to its account owner's address, so register with that address.
 - **Name.** The identity check compares the BVN with the name you registered with. Use the name you verified with before (`Adaeze Okafor` with test BVN `22212345678`), or the match fails.
-- **Secret.** `MONNIFY_SECRET_KEY` is the same value the server runs with. Keep it out of screen recordings.
+- **Secret.** `HEPAID_WEBHOOK_SECRET` in your `.env` is the same value the server runs with. Keep `.env` out of screen recordings.
 
 ```bash
 BASE=https://paysplit-api-8xpt.onrender.com
@@ -56,8 +56,7 @@ curl -s -b jar $BASE/beneficiaries      # account number shown masked
 
 ```bash
 USER_ID=$(curl -s -b jar $BASE/me | jq -r .user_id)
-export MONNIFY_SECRET_KEY=...        # not shown on screen
-BASE=$BASE scripts/simulate-payin.sh $USER_ID 500000        # ₦500,000
+make simulate-deposit USER_ID=$USER_ID AMOUNT=500000 FEE=1000   # ₦500,000, ₦10 provider fee
 curl -s -b jar $BASE/wallets | jq    # the rent wallet balance_kobo is now 10000000 (20% of ₦500,000)
 ```
 
@@ -65,7 +64,7 @@ curl -s -b jar $BASE/wallets | jq    # the rent wallet balance_kobo is now 10000
 curl -s -b jar $BASE/history | jq '.history[0] | {amount_kobo, status, allocated_kobo, remainder_kobo, lines: [.lines[] | {rule, destination, requested_kobo, status}]}'
 ```
 
-*Say:* this is what Monnify sends when the employer pays the salary account. The signature is verified before anything is stored. In **one database transaction** the credit is booked, split, posted to the wallets, and a transfer job is queued for Mum.
+*Say:* this is what HePaid sends when the employer pays the salary account. The signature is verified before anything is stored. In **one database transaction** the credit is booked, split, posted to the wallets, and a transfer job is queued for Mum.
 
 ## 4b. Notifications
 
@@ -80,15 +79,15 @@ Run Now is for a credit that arrived before the user was approved or had rules: 
 ```bash
 bal() { curl -s -b jar $BASE/wallets | jq '.wallets[0].balance_kobo'; }
 bal                                                                                # before
-TXN_REF="MNFY|SIM|DEMO1" BASE=$BASE scripts/simulate-payin.sh $USER_ID 500000     # first delivery: credits
+make simulate-deposit USER_ID=$USER_ID AMOUNT=500000 KEY=demo1   # first delivery: credits
 bal                                                                                # up by 10000000
-TXN_REF="MNFY|SIM|DEMO1" BASE=$BASE scripts/simulate-payin.sh $USER_ID 500000     # same event again
+make simulate-deposit USER_ID=$USER_ID AMOUNT=500000 KEY=demo1   # same event again
 bal                                                                                # unchanged
 ```
 
 *Say:* the webhook inbox is unique per provider and event id, and each transfer has a deterministic reference, so a retry can never credit or pay twice.
 
-## What to expect from the sandbox
+## What to expect from the test server
 
-- The transfer to Mum stays **pending**: Monnify's sandbox keeps an OTP on transfers, so it needs approval in the Monnify dashboard before the success webhook arrives. A reconciliation sweep raises an issue if a transfer stays pending for 24 hours.
+- The transfer to Mum goes **pending**, then **successful** within a minute: HePaid's test server has no payout OTP, and the reconciliation sweep asks it about pending transfers every 15 seconds. The beneficiary must be a real test account (check it with name enquiry on save), not a made-up number. A reconciliation issue is raised if a transfer stays pending for 24 hours.
 - Verification and password-reset emails reach only the Resend account owner until a domain is verified.

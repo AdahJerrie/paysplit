@@ -2,18 +2,21 @@
 
 Every tool is free and runs in a sandbox. No real money moves.
 
-## Payments: Monnify (sandbox)
-- **Does:** permanent virtual (reserved) accounts for salary, bank transfers out, account-name lookup, signed webhooks.
-- **Built and used:** reserved accounts (`POST /api/v2/bank-transfer/reserved-accounts`, reference = user id, looked up again if a create fails), single transfers, and signed pay-in and disbursement webhooks.
-- **Why:** the PaySplit flow needs transfers to beneficiaries. Paystack was tried first and its test API refused them with "cannot initiate third party payouts as a starter business", which needs a registered business. Monnify's sandbox opens with just an email and, in a real check, accepted a transfer request and a login.
+## Payments: HePaid (test server)
+- **Does:** permanent virtual accounts for salary, bank transfers out, account-name lookup, signed webhooks, behind one REST API with a free test mode.
+- **Built and used:** virtual accounts (reference = user id, looked up again if a create fails), single transfers with our deterministic reference, name enquiry, status lookups for reconciliation, and signed pay-in and transfer webhooks (`HePaid-Signature`).
+- **Why:** the PaySplit flow needs transfers to beneficiaries that can be shown completing. Paystack's test API refused them ("cannot initiate third party payouts as a starter business"). Monnify's sandbox accepted them but held every payout at `PENDING_AUTHORIZATION` until a person entered an emailed OTP, so a split could never be shown finishing. HePaid's test server has no such step: a real ₦100 test transfer went from pending to successful in seconds. Monnify has been removed (ADR-038).
 - **Fit:** a permanent account needs a BVN or NIN, which matches PaySplit creating salary accounts only after KYC is approved.
 - **Refused:**
+  - Monnify: payout OTP (above). Building the OTP step was refused too.
   - Paystack: blocked as above.
   - Flutterwave: transfer calls only work from whitelisted static IPs, awkward on free hosting; kept as backup.
 - **Known gaps:**
-  - Monnify's payout OTP is on by default: a transfer returns PENDING_AUTHORIZATION until an OTP sent to the account email is submitted. Turning it off is a request to Monnify support that needs business details, so it is not assumed. The client does not send the OTP (not built), so sandbox payouts must be approved in the Monnify dashboard, or a provider without this step used behind the `payment.Provider` port.
-  - The Monnify bank simulator page did not load, so `scripts/simulate-payin.sh` sends a correctly signed pay-in webhook instead. It exercises the real signature check, inbox, credit and split path; it does not exercise Monnify itself.
-- **Cost:** free sandbox.
+  - HePaid documents no way to send money into a virtual account in test mode, so `make simulate-deposit` sends a correctly signed pay-in event instead (ADR-037). It exercises the real signature check, inbox, credit, fee and split path; it does not exercise HePaid's own deposit.
+  - Its console was not open to new accounts when this was built, so no webhook endpoint is registered and transfers are settled by the reconciliation sweep. A real signed webhook has not been seen yet.
+  - The test server is a development deployment run by a small team; if it is down, nothing completes.
+  - A virtual account's `accountName` came back shortened to its first three letters.
+- **Cost:** free test mode.
 
 ## KYC: Bytid (sandbox)
 - **Does:** BVN and NIN lookup, face match, liveness, one REST API.
@@ -21,7 +24,7 @@ Every tool is free and runs in a sandbox. No real money moves.
 - **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
 - **Built and used:** the BVN lookup (`POST /v1/identity/bvn`) and the NIN lookup (`POST /v1/identity/nin`, built from Bytid's published docs and a fake server, not yet run against the sandbox), passing only when Bytid says `verified` and both the first and last name match. Bytid's `failed` status means its registry was unreachable, so it is treated as an outage, never as a rejection.
 - **Port:** hidden behind the `kyc.Provider` interface, so the vendor can change without touching core code.
-- **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it against a non-sandbox Monnify.
+- **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it unless the HePaid key is a test key.
 - **Cost:** free sandbox.
 
 ## Database: PostgreSQL on Neon

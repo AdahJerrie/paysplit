@@ -2,7 +2,7 @@
   "info": {
     "name": "PaySplit API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Log in with POST /auth/login first; Postman keeps the session cookie. For POST /webhooks/monnify use scripts/simulate-payin.sh instead: the signature must be computed over the exact body."
+    "description": "Log in with POST /auth/login first; Postman keeps the session cookie. For POST /webhooks/hepaid use `make simulate-deposit` instead: the signature must be computed over the exact body."
   },
   "variable": [
     {
@@ -39,7 +39,7 @@
           }
         },
         {
-          "name": "POST /webhooks/monnify - Signed provider events",
+          "name": "POST /webhooks/hepaid - Signed provider events",
           "request": {
             "method": "POST",
             "header": [
@@ -48,24 +48,24 @@
                 "value": "application/json"
               },
               {
-                "key": "monnify-signature",
+                "key": "HePaid-Signature",
                 "value": "{{webhook_signature}}",
-                "description": "HMAC-SHA512 of the raw body with the Monnify client secret, hex"
+                "description": "t=<unix>,v1=<hex>: HMAC-SHA256 of \"<t>.<raw body>\" with the endpoint's whsec_ secret"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/webhooks/monnify",
+              "raw": "{{base_url}}/webhooks/hepaid",
               "host": [
                 "{{base_url}}"
               ],
               "path": [
                 "webhooks",
-                "monnify"
+                "hepaid"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"eventType\": \"SUCCESSFUL_TRANSACTION\",\n  \"eventData\": {\n    \"product\": {\n      \"reference\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\"\n    },\n    \"transactionReference\": \"MNFY|SIM|1\",\n    \"paymentStatus\": \"PAID\",\n    \"amountPaid\": 50000\n  }\n}",
+              "raw": "{\n  \"id\": \"evt_123\",\n  \"type\": \"virtual_account.credited\",\n  \"createdAt\": \"2026-12-25T09:00:00Z\",\n  \"mode\": \"Test\",\n  \"data\": {\n    \"transaction\": {\n      \"reference\": \"TXN-1\",\n      \"status\": \"Succeeded\",\n      \"amountPaid\": 50000000,\n      \"fee\": 100000,\n      \"source\": \"VirtualAccount\"\n    },\n    \"virtualAccount\": {\n      \"reference\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\",\n      \"currency\": \"NGN\"\n    }\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -389,7 +389,7 @@
                 "sandbox-approve"
               ]
             },
-            "description": "Exists only when the server runs with KYC_SANDBOX_APPROVE=true, which the config allows only against a sandbox Monnify. Audited."
+            "description": "Exists only when the server runs with KYC_SANDBOX_APPROVE=true, which the config allows only with a HePaid test key. Audited."
           }
         }
       ]
@@ -411,7 +411,7 @@
                 "salary-account"
               ]
             },
-            "description": "Needs approved KYC. Routes exist only when MONNIFY_CONTRACT_CODE is set."
+            "description": "Needs approved KYC. "
           }
         },
         {

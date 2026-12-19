@@ -55,20 +55,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-  /webhooks/monnify:
+  /webhooks/hepaid:
     post:
       tags:
       - System
       summary: Signed provider events
-      operationId: post_webhooks_monnify
-      description: The signature is checked before anything is stored. The product reference is the user's id. Replays
-        change nothing.
+      operationId: post_webhooks_hepaid
+      description: The signature and its timestamp are checked before anything is stored. The virtual account reference
+        is the user's id. Replays change nothing.
       security: []
       parameters:
-      - name: monnify-signature
+      - name: HePaid-Signature
         in: header
         required: true
-        description: HMAC-SHA512 of the raw body with the Monnify client secret, hex
+        description: 't=<unix seconds>,v1=<hex>: HMAC-SHA256 of "<t>.<raw body>" keyed with the endpoint''s whsec_ secret'
         schema:
           type: string
       requestBody:
@@ -78,30 +78,31 @@ paths:
             schema:
               type: object
               properties:
-                eventType:
+                id:
                   type: string
-                eventData:
+                type:
+                  type: string
+                  enum: [virtual_account.credited, transfer.succeeded, transfer.failed, transfer.reversed]
+                mode:
+                  type: string
+                  enum: [Test, Live]
+                data:
                   type: object
-                  properties:
-                    product:
-                      type: object
-                      properties:
-                        reference:
-                          type: string
-                    transactionReference:
-                      type: string
-                    paymentStatus:
-                      type: string
-                    amountPaid:
-                      type: integer
             example:
-              eventType: SUCCESSFUL_TRANSACTION
-              eventData:
-                product:
+              id: evt_123
+              type: virtual_account.credited
+              createdAt: '2026-12-25T09:00:00Z'
+              mode: Test
+              data:
+                transaction:
+                  reference: TXN-1
+                  status: Succeeded
+                  amountPaid: 50000000
+                  fee: 100000
+                  source: VirtualAccount
+                virtualAccount:
                   reference: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
-                transactionReference: MNFY|SIM|1
-                paymentStatus: PAID
-                amountPaid: 50000
+                  currency: NGN
       responses:
         '200':
           description: Event recorded (or already recorded)
@@ -656,7 +657,7 @@ paths:
       summary: Skip the liveness step (sandbox demos only)
       operationId: post_kyc_sandbox_approve
       description: Exists only when the server runs with KYC_SANDBOX_APPROVE=true, which the config allows only
-        against a sandbox Monnify. Audited.
+        with a HePaid test key. Audited.
       responses:
         '200':
           description: OK
@@ -693,7 +694,7 @@ paths:
       - Salary account
       summary: Create (or return) the reserved salary account
       operationId: post_salary_account
-      description: Needs approved KYC. Routes exist only when MONNIFY_CONTRACT_CODE is set.
+      description: Needs approved KYC.
       responses:
         '201':
           description: Created; 200 if the user already had one

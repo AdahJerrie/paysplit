@@ -4,7 +4,7 @@
 
 What it shows, against the live sandbox deployment:
 
-1. A verified user with a Monnify salary account, masked beneficiary and priority rules
+1. A verified user with a HePaid salary account, masked beneficiary and priority rules
 2. A ₦500,000 salary arriving by signed webhook and being split into a wallet and a bank transfer
 3. A replayed webhook doing nothing, a forged signature refused, and a request without a session refused
 4. A transaction receipt and a CSV statement whose totals match its rows

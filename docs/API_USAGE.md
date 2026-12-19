@@ -117,4 +117,4 @@ When no credit is waiting but the salary account still holds money (what the rul
 
 ## 8. Money in (provider webhook)
 
-Monnify calls `POST /webhooks/monnify` with an `HMAC-SHA512` signature (header `monnify-signature`) of the raw body. Nothing is stored unless the signature is valid, and a replay changes nothing. When Monnify's simulator is not available, `scripts/simulate-payin.sh` sends a correctly signed pay-in; see [`DEMO.md`](DEMO.md).
+HePaid calls `POST /webhooks/hepaid` with a `HePaid-Signature: t=<unix>,v1=<hex>` header: an HMAC-SHA256 of `"<t>.<raw body>"`, refused if `t` is more than 5 minutes from our clock. Nothing is stored unless the signature is valid, and a replay changes nothing. `make simulate-deposit` sends a correctly signed pay-in; see [`DEMO.md`](DEMO.md).

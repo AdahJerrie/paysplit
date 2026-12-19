@@ -15,9 +15,9 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 
 - **Accounts:** register, email verification, sign in with a revocable server-side session (HttpOnly cookie), password reset that ends every session.
 - **Identity (KYC):** real BVN or NIN check against the registered name (Bytid sandbox); the number is stored encrypted and never returned, and one number can verify only one account. Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
-- **Salary account:** a reserved bank account per user (Monnify), tied to the user so a payment finds its owner.
+- **Salary account:** a reserved bank account per user (HePaid virtual account), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
-- **Money in:** signed Monnify webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
+- **Money in:** signed HePaid webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
 - **Money out:** a worker sends one transfer per beneficiary with a deterministic reference, then settles it from the provider's webhook, or from a reconciliation sweep if the webhook is lost. A credit that arrived before the user was verified or had rules is split by a missed-run sweep once they are (or by Run Now).
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
@@ -35,7 +35,7 @@ HTTP (cookie sessions, JSON, strict bodies)      Provider webhooks (signed)
         │                                                ├─ internal/allocation (pure split engine)
         │                                                └─ internal/ledger     (journals, no SQL)
         ▼
- internal/platform/*  (Postgres, Monnify, Bytid, Resend, argon2id)  ◄── the only code that talks to the outside
+ internal/platform/*  (Postgres, HePaid, Bytid, Resend, argon2id)  ◄── the only code that talks to the outside
 ```
 
 - **Ports and adapters.** Business packages define small interfaces; `internal/platform/*` implements them; `cmd/api` is the only place they are wired together. `money`, `allocation` and `ledger` never import `platform` or `httpapi`.
@@ -50,13 +50,13 @@ Every significant choice, what was refused and why, is an entry in [`docs/DESIGN
 
 ## 4. Technology Stack
 
-Go 1.26 (standard library `net/http` router) · PostgreSQL 16 (Neon) · goose migrations · sqlc + pgx · Monnify (payments) · Bytid (KYC) · Resend (email) · Render (hosting) · GitHub Actions (CI). Why each was chosen, and what was refused: [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md).
+Go 1.26 (standard library `net/http` router) · PostgreSQL 16 (Neon) · goose migrations · sqlc + pgx · HePaid (payments) · Bytid (KYC) · Resend (email) · Render (hosting) · GitHub Actions (CI). Why each was chosen, and what was refused: [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md).
 
 ## 5. Prerequisites
 
 - Go 1.26 or newer
 - A PostgreSQL database (a local one, or a free Neon database)
-- For the full flow: Monnify sandbox, Bytid and Resend accounts (all free). Without Bytid and a Monnify contract code the app still starts; those endpoints are simply off.
+- For the full flow: a HePaid test API key, and Bytid and Resend accounts (all free). Without Bytid the app still starts; those endpoints are simply off.
 - `curl`, `openssl` (and `jq` for the demo script)
 
 ## 6. Installation & Setup
@@ -72,13 +72,10 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 |---|---|---|
 | `DATABASE_URL` | yes | database the API uses (Neon: the **direct** host, not `-pooler`) |
 | `FIELD_ENCRYPTION_KEY` | yes | 32 random bytes, base64 |
-| `PAYMENT_PROVIDER` | no | `monnify` (default) or `hepaid`. Only the chosen provider's variables are required |
-| `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY` (`hp_test_sk_…`), `HEPAID_WEBHOOK_SECRET` (`whsec_…`) | with `hepaid` | HePaid. The key decides test or live; the webhook endpoint to register is `/webhooks/hepaid` |
+| `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY` (`hp_test_sk_…`), `HEPAID_WEBHOOK_SECRET` (`whsec_…`) | yes | HePaid. The key decides test or live; the webhook endpoint to register is `/webhooks/hepaid` |
 | `HEPAID_WEBHOOK_SECRET_PREVIOUS`, `HEPAID_WEBHOOK_TOLERANCE` | no | the old secret while rotating; how far a webhook's timestamp may be from our clock (default `5m`) |
-| `RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL` | no | how old a pending transfer must be before the sweep asks the provider, and how often it sweeps (HePaid 10s/15s, Monnify 5m/5m) |
-| `ALLOW_LIVE_PAYMENTS` | no | must be `yes` to start with a live HePaid key or a non-sandbox Monnify address |
-| `MONNIFY_BASE_URL`, `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_SOURCE_ACCOUNT` | with `monnify` | Monnify sandbox |
-| `MONNIFY_CONTRACT_CODE` | no | needed to create salary accounts; without it `/salary-account` is off |
+| `RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL` | no | how old a pending transfer must be before the sweep asks the provider, and how often it sweeps (default 10s/15s) |
+| `ALLOW_LIVE_PAYMENTS` | no | must be `yes` to start with a live HePaid key |
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | no | transfer limits for approved users, in kobo: default 100000000 (₦1m) per transfer and 500000000 (₦5m) per 24 hours; `0` turns one off |
@@ -112,7 +109,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 
 | | |
 |---|---|
-| `GET /health`, `POST /webhooks/monnify` | liveness; signed provider events |
+| `GET /health`, `POST /webhooks/hepaid` | liveness; signed provider events |
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password`; `GET /me` | account lifecycle |
 | `GET /me/export` | download my data as one JSON file (account, profile, wallets, masked beneficiaries, rules, transactions, notifications) |
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
@@ -157,20 +154,20 @@ CI runs the format check, `go vet` and `go test -race` on every push and pull re
 - **Pure logic** (money, allocation, validation): table-driven tests, including the ₦600,000 split and shortfall cases.
 - **Database behaviour** (balance trigger, unique constraints, inbox and outbox idempotency, concurrency, insert-only history): integration tests on real Postgres.
 - **HTTP:** handler tests for cookies, ownership, KYC refusals, error mapping and strict bodies.
-- **Adapters:** Monnify, Bytid and Resend against local fake servers (including error classification and "no personal data in errors").
+- **Adapters:** HePaid, Bytid and Resend against local fake servers (including error classification and "no personal data in errors").
 - **CI** (GitHub Actions) runs everything on Postgres 16 for every push.
 
-**Live sandbox proof.** `make live` calls the real Monnify sandbox with the keys in `.env` (login, name enquiry, a reserved account, and with `LIVE_TRANSFER=yes` a ₦10 sandbox transfer) and logs what Monnify answered. It refuses any base URL that is not a sandbox. Everything else in the suite uses fakes, so these tests are the only ones that show what Monnify really does; the output is kept in `docs/SANDBOX_PROOF.md` once run.
+**Live sandbox proof.** `make live-hepaid` calls the real HePaid test server with the key in `.env` (name enquiry, a salary account, and with `LIVE_TRANSFER=yes` a ₦100 test transfer) and logs what HePaid answered. It refuses a live key. Everything else in the suite uses fakes, so these tests are the only ones that show what HePaid really does; the output is kept in `docs/SANDBOX_PROOF.md` once run.
 
 The integration tests truncate tables and the suite is run against a database the tests own. Point `TEST_DATABASE_URL` at a local or throwaway database, never the one the app uses.
 
 ## 11. Demo
 
-[`docs/DEMO.md`](docs/DEMO.md) is a ten-minute scripted run against the live API: sign up, identity gate, salary account, rules, a signed pay-in sent by `scripts/simulate-payin.sh` (Monnify's simulator was not available), the split, and a replay that changes nothing. Video: *https://drive.google.com/file/d/1I9EIesno-ii_Bm5wBdsZd91xy-HqGM1X/view?usp=sharing*.
+[`docs/DEMO.md`](docs/DEMO.md) is a ten-minute scripted run against the live API: sign up, identity gate, salary account, rules, a signed pay-in sent by `make simulate-deposit` (HePaid has no deposit simulator), the split, and a replay that changes nothing. Video: *https://drive.google.com/file/d/1I9EIesno-ii_Bm5wBdsZd91xy-HqGM1X/view?usp=sharing*.
 
 ## 12. Tool Choices
 
-[`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md): why Monnify (Paystack's test API refused third-party payouts), Bytid (free open sandbox), Neon, Resend and Render, what was refused, and the known gaps of each.
+[`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md): why HePaid (Monnify's payout OTP blocked an end-to-end demo and Paystack's test API refused third-party payouts), Bytid (free open sandbox), Neon, Resend and Render, what was refused, and the known gaps of each.
 
 ## 13. Notes for Reviewers
 
@@ -178,11 +175,10 @@ The integration tests truncate tables and the suite is run against a database th
 
 Honest status, so nothing surprises you:
 
-- **Sandbox only.** Monnify transfers stay `PENDING_AUTHORIZATION` because the sandbox keeps an OTP on; a payout needs approval in the Monnify dashboard before the success webhook arrives.
-- **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up against a non-sandbox Monnify) marks only that step passed.
-- **Pay-in for the demo** is sent by `scripts/simulate-payin.sh`: a correctly signed webhook, through the real verification, inbox, credit and split path.
-- **Salary account against the live Monnify sandbox:** built from Monnify's documentation and tested against a fake server; the exact sandbox reply is the thing to confirm first.
-- **Name enquiry** on beneficiary save is proven against the Monnify sandbox (a good account resolves, a wrong one is recognised). So are the reserved account (without a BVN) and a transfer request, which stops at `PENDING_AUTHORIZATION` (see `docs/SANDBOX_PROOF.md`).
+- **Test server only.** HePaid's test server moves no real money, and it is a development deployment run by one team. Its console was not open to new accounts, so no webhook endpoint is registered: transfers are settled by the reconciliation sweep, and the deposit is simulated (below).
+- **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up unless the HePaid key is a test key) marks only that step passed.
+- **Pay-in for the demo** is sent by `make simulate-deposit`: a correctly signed webhook, through the real verification, inbox, credit, fee and split path. A real signed HePaid webhook and a real deposit have not been seen yet.
+- **Proven against HePaid's test server** (`docs/SANDBOX_PROOF.md`): name enquiry (a good account resolves, a wrong one is recognised), a salary account, and a ₦100 transfer that goes from pending to successful in seconds.
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
 - **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the real Bytid liveness session and webhook, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.

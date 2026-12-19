@@ -30,7 +30,7 @@
 - **Refused:** installing Docker before it is needed.
 - **Requirement:** revisit before shipping; MASTER_PLAN §1 and phase 9 still list it.
 
-## 6. Monnify is the payment provider
+## 6. Monnify is the payment provider (superseded by ADR-035 and removed in ADR-038)
 - **Decision:** Monnify for salary accounts, transfers and webhooks.
 - **Why:** Paystack refused transfers for an unregistered business. See TOOL_CHOICES.md.
 - **Refused:** Paystack, Flutterwave.
@@ -498,7 +498,7 @@
   8. **Database.** Migration 00015 lets `hepaid` into `webhook_inbox.provider` and `salary_accounts.provider`. Salary accounts record the provider that made them.
 - **Why:** the PRD does not name a provider, and the demo must show a transfer completing.
 - **Refused:** a fixed idempotency key; treating 422 as rejected (it covers an empty balance); a second adapter hidden behind an `if` in the Monnify package; building Monnify's OTP step.
-- **Not yet built (next patches):** deleting Monnify. Fees are ADR-036 and the deposit simulator is ADR-037.
+- **Not yet built (next patches):** deleting Monnify (done in ADR-038). Fees are ADR-036 and the deposit simulator is ADR-037.
 - **Found by the first live run (2026-12-19):** name enquiry, a salary account (a repeated reference returned the same account) and a ₦100 transfer to `successful` all passed with the adapter. HePaid's console was not available (no account creation), so no webhook secret exists yet; the server runs with a secret we generate, and transfers settle through the reconciliation sweep (`RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL`: 10 s and 15 s for HePaid, 5 m and 5 m for Monnify).
 - **Assumptions to confirm with real runs:** that the body `id` equals the `HePaid-Event-Id` header and is stable across retries; the shape of a failed and a reversed payout; why a salary account's `accountName` came back as "Pay"; that a repeated transfer reference answers 409 `duplicate_reference`. `make live-hepaid` logs the last one.
 
@@ -524,3 +524,17 @@
   5. **Honesty about it.** The README and the demo say the deposit leg is simulated and the payout leg is real.
 - **Refused:** an admin HTTP endpoint that credits a user (it would be a way to create money in production; PRD FR-32's admin pay-in is a separate decision); skipping signature checks in test mode; writing the credit straight to the database (it would bypass the code under test).
 - **Not built:** simulating a failed or reversed payout (real ones can be provoked only on HePaid's side).
+
+## ADR-038: Monnify is removed; HePaid is the only provider
+
+- **Decision:**
+  1. **One provider.** `internal/platform/monnify`, `scripts/simulate-payin.sh`, the `make live` target, every `MONNIFY_*` variable and `PAYMENT_PROVIDER` are deleted. `cmd/api/provider.go` builds the HePaid rail and nothing else. The ports (`payment.Provider`, `payment.AccountResolver`, `salaryacct.Provider`, `webhook.Parser`) stay, so a later provider is a new adapter, not a rewrite.
+  2. **Config.** `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY` and `HEPAID_WEBHOOK_SECRET` are required. The reconciliation sweep defaults to 10s and 15s. `KYC_SANDBOX_APPROVE` is allowed only with a test key, and a live key still needs `ALLOW_LIVE_PAYMENTS=yes`.
+  3. **Webhook route.** Only `POST /webhooks/hepaid` exists, reading `HePaid-Signature`. `/webhooks/monnify` is a 404.
+  4. **History is kept.** Migration 00015 and the older `monnify` values in the `provider` CHECK constraints stay, and so does the reconcile query for reversal events recorded under `monnify`, because rows written before this change must remain valid and readable. No migration rewrites them. The older ADRs are left as written; they record what was true then.
+  5. **Tests.** The webhook, Postgres and HTTP tests now build HePaid-shaped, signed events through `internal/testutil/hepaidevent`, so they test the format the server really receives.
+  6. **Bad ids.** A path id that is not a uuid (`/rules/null`) used to reach Postgres and come back as a 500. Postgres's `invalid_text_representation` is now the same answer as no row: 404 `not_found`.
+  7. **Demo helper.** `make simulate-deposit` takes an optional `KEY=` so the same deposit can be sent twice to show a replay changes nothing.
+- **Why:** the user chose to replace Monnify, not to run two providers; a second provider behind a switch is code and configuration that nothing exercises.
+- **Refused:** keeping Monnify "selectable" (dead code that rots); deleting the `monnify` values from the database constraints (it would fail on, or silently orphan, existing rows).
+- **Not built:** a data migration of old `monnify` rows; Monnify's OTP step.
