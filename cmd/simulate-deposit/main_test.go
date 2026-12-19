@@ -77,6 +77,29 @@ func TestEveryRunMakesANewEventAndTransaction(t *testing.T) {
 	}
 }
 
+// With -key the same deposit can be sent twice: the same event id, so the server
+// sees a replay. A bad key is refused before anything is sent.
+func TestAKeyMakesTheEventRepeatable(t *testing.T) {
+	a, b := &fakeServer{status: 200}, &fakeServer{status: 200}
+	args := []string{"-user", "u", "-amount", "100", "-target", "http://x", "-key", "demo1"}
+	e := env(map[string]string{"HEPAID_WEBHOOK_SECRET": secret})
+	for _, s := range []*fakeServer{a, b} {
+		if err := run(context.Background(), args, e, io.Discard, s, func() time.Time { return at }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(a.body, b.body) || !strings.Contains(string(a.body), `"id":"sim_demo1"`) {
+		t.Fatalf("not repeatable: %s", a.body)
+	}
+	bad := &fakeServer{status: 200}
+	for _, k := range []string{"has space", "a/b", strings.Repeat("x", 33)} {
+		err := run(context.Background(), []string{"-user", "u", "-amount", "100", "-target", "http://x", "-key", k}, e, io.Discard, bad, func() time.Time { return at })
+		if err == nil || bad.got != nil {
+			t.Errorf("key %q accepted: %v", k, err)
+		}
+	}
+}
+
 func TestRefusesWhatItShould(t *testing.T) {
 	good := map[string]string{"HEPAID_WEBHOOK_SECRET": secret}
 	with := func(k, v string) map[string]string {

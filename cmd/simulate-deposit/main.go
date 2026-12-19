@@ -45,6 +45,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	user := fs.String("user", "", "user id (GET /me shows it): the salary account's reference")
 	amount := fs.String("amount", "", "amount in naira, such as 600000 or 600000.50")
 	fee := fs.String("fee", "0", "fee HePaid is taken to keep, in naira")
+	key := fs.String("key", "", "optional repeatable id: sending the same -key twice shows that a replayed event changes nothing")
 	target := fs.String("target", getenv("SIMULATE_TARGET_URL"), "the PaySplit server, such as http://localhost:8080 (or SIMULATE_TARGET_URL)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -77,7 +78,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		return fmt.Errorf("fee: %w", err)
 	}
 
-	body, sig, err := hepaid.SimulatedDeposit{Account: *user, Amount: gross, Fee: feeKobo, At: now()}.Build(secret)
+	body, sig, err := hepaid.SimulatedDeposit{Account: *user, Amount: gross, Fee: feeKobo, Key: *key, At: now()}.Build(secret)
 	if err != nil {
 		return err
 	}

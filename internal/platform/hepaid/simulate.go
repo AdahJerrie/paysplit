@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"paysplit/internal/money"
 )
+
+var simKey = regexp.MustCompile(`^[A-Za-z0-9-]{1,32}$`)
 
 // SimulatedDeposit is a deposit that did not happen at a bank: a
 // virtual_account.credited event built and signed by us, for the one
@@ -23,6 +26,10 @@ type SimulatedDeposit struct {
 	Amount  money.Kobo
 	// Fee is what HePaid is taken to keep; it must be below Amount.
 	Fee money.Kobo
+	// Key makes the event and transaction ids repeatable (1 to 32 letters,
+	// digits or dashes), so the same deposit can be sent twice to show that a
+	// replay changes nothing. Empty means a fresh random id.
+	Key string
 	At  time.Time
 }
 
@@ -36,11 +43,16 @@ func (d SimulatedDeposit) Build(secret string) (body []byte, signature string, e
 	case d.Fee < 0 || d.Fee >= d.Amount:
 		return nil, "", errors.New("fee must be zero or more and below the amount")
 	}
-	var n [8]byte
-	if _, err := rand.Read(n[:]); err != nil {
-		return nil, "", fmt.Errorf("no randomness: %w", err)
+	suffix := d.Key
+	if suffix == "" {
+		var n [8]byte
+		if _, err := rand.Read(n[:]); err != nil {
+			return nil, "", fmt.Errorf("no randomness: %w", err)
+		}
+		suffix = hex.EncodeToString(n[:])
+	} else if !simKey.MatchString(suffix) {
+		return nil, "", errors.New("key must be 1 to 32 letters, digits or dashes")
 	}
-	suffix := hex.EncodeToString(n[:])
 	at := d.At.UTC()
 	ev := map[string]any{
 		"id":        SimulatedPrefix + suffix,
