@@ -37,3 +37,18 @@ Next run: apply `fix8e`, then `make live`.
 | Transfer completes | **not proven**: waiting on Monnify's payout OTP | the one remaining gap in the money-out path |
 
 Still unproven against the real services: a signed Monnify webhook from Monnify itself, the BVN/NIN fields on a reserved account, the Bytid NIN lookup and liveness, Resend delivery.
+
+
+# HePaid test-server proof
+
+Run with `make live-hepaid` (`HEPAID_BASE_URL` and a `hp_test_sk_…` key in `.env`; add `HEPAID_TEST_BANK_CODE` and `HEPAID_TEST_ACCOUNT` for name enquiry, and `LIVE_TRANSFER=yes` to also send a 100 naira test transfer). Live keys are refused. Paste each run below with its date.
+
+## Probe by hand, 2026-12-19 (curl, before the adapter)
+
+| Check | Result |
+|---|---|
+| Name enquiry | **pass**: `0068687503` at bank `232` resolved; a made-up account answered 422 `invalid_recipient` |
+| Transfer | **pass**: ₦100 went `Pending` then `Succeeded` in about 1.4 s, with no OTP (`gateway: monnify`, fee 0) |
+| Salary account | **pass**: `Active` at once, two accounts (Sterling `232`, Wema `035`); `accountName` came back as "Pay", not the name requested |
+| Webhook delivered to our server | not run |
+| Deposit arriving | not run: HePaid documents no way to simulate one (ADR-037) |

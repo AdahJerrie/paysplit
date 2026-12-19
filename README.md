@@ -72,7 +72,11 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 |---|---|---|
 | `DATABASE_URL` | yes | database the API uses (Neon: the **direct** host, not `-pooler`) |
 | `FIELD_ENCRYPTION_KEY` | yes | 32 random bytes, base64 |
-| `MONNIFY_BASE_URL`, `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_SOURCE_ACCOUNT` | yes | Monnify sandbox |
+| `PAYMENT_PROVIDER` | no | `monnify` (default) or `hepaid`. Only the chosen provider's variables are required |
+| `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY` (`hp_test_sk_…`), `HEPAID_WEBHOOK_SECRET` (`whsec_…`) | with `hepaid` | HePaid. The key decides test or live; the webhook endpoint to register is `/webhooks/hepaid` |
+| `HEPAID_WEBHOOK_SECRET_PREVIOUS`, `HEPAID_WEBHOOK_TOLERANCE` | no | the old secret while rotating; how far a webhook's timestamp may be from our clock (default `5m`) |
+| `ALLOW_LIVE_PAYMENTS` | no | must be `yes` to start with a live HePaid key or a non-sandbox Monnify address |
+| `MONNIFY_BASE_URL`, `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_SOURCE_ACCOUNT` | with `monnify` | Monnify sandbox |
 | `MONNIFY_CONTRACT_CODE` | no | needed to create salary accounts; without it `/salary-account` is off |
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |

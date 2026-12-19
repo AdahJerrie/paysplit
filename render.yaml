@@ -22,6 +22,18 @@ services:
       # openssl rand -base64 32 ; losing it makes stored account numbers unreadable.
       - key: FIELD_ENCRYPTION_KEY
         sync: false
+      # Payment rail: leave unset for Monnify, or set to hepaid and fill the
+      # HEPAID_* values below (docs/DESIGN_DECISIONS.md, ADR-035).
+      - key: PAYMENT_PROVIDER
+        sync: false
+      - key: HEPAID_BASE_URL
+        sync: false
+      # hp_test_sk_... in the sandbox. A live key also needs ALLOW_LIVE_PAYMENTS=yes.
+      - key: HEPAID_SECRET_KEY
+        sync: false
+      # whsec_... from the webhook endpoint https://<this service>/webhooks/hepaid
+      - key: HEPAID_WEBHOOK_SECRET
+        sync: false
       - key: MONNIFY_BASE_URL
         value: https://sandbox.monnify.com
       - key: MONNIFY_API_KEY
@@ -44,7 +56,7 @@ services:
       - key: BYTID_BASE_URL
         value: https://api.bytid.com/v1
       # Sandbox demo only: lets a user skip the liveness check. The app refuses
-      # to start with this on unless MONNIFY_BASE_URL is a sandbox address.
+      # to start with this on unless the payment provider is in test mode.
       # Delete this variable before using real providers.
       - key: KYC_SANDBOX_APPROVE
         value: "true"
