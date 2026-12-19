@@ -37,8 +37,15 @@ type catalogTx struct {
 
 var _ catalog.Tx = (*catalogTx)(nil)
 
+// catalogNotFound turns "no such row" into the not-found answer. An id that is
+// not a uuid at all (a path like /rules/null) can match no row either, so
+// Postgres's invalid_text_representation (22P02) is the same answer, not a 500.
 func catalogNotFound(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
+		return access.ErrNotFound
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
 		return access.ErrNotFound
 	}
 	return err

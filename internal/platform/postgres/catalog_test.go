@@ -15,10 +15,10 @@ import (
 	"paysplit/internal/kyc"
 	"paysplit/internal/money"
 	"paysplit/internal/payment"
-	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/secret"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/hepaidevent"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
 )
@@ -135,13 +135,13 @@ func TestCatalogEndToEndOnPostgres(t *testing.T) {
 	must(t, err)
 	_, err = postgres.PSPAccountID(f.ctx, f.pool)
 	must(t, err)
-	parser, err := monnify.NewParser(whSecret)
-	must(t, err)
+	parser := hepaidevent.Parser()
 	clock := fixedNow(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
 	wh := webhook.NewService(parser, postgres.NewWebhookStore(f.pool), f.rules,
 		split.NewService(postgres.NewSplitStore(f.pool), clock), clock).WithEligibility(f.tracker)
-	body := []byte(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":"` + uid + `"},"transactionReference":"MNFY|` + f.uuid(t) + `","paymentStatus":"PAID","amountPaid":"600000.00"}}`)
-	res, err := wh.Handle(f.ctx, body, monnify.Sign(whSecret, body))
+	txRef := "TXN-" + f.uuid(t)
+	body := hepaidevent.PayIn(txRef, txRef, uid, 60_000_000)
+	res, err := wh.Handle(f.ctx, body, hepaidevent.Sign(body))
 	must(t, err)
 	if res.ExecutionID == "" {
 		t.Fatalf("%+v", res)
@@ -326,4 +326,25 @@ func (bankNames) ResolveAccount(_ context.Context, bank, number string) (string,
 		return "ADA OBI", nil
 	}
 	return "", payment.ErrAccountNotFound
+}
+
+// An id that is not a uuid (/rules/null) matches nothing: it is "not found",
+// never an internal error.
+func TestCatalogIdsThatAreNotUUIDsAreNotFound(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	for _, id := range []string{"null", "", "123", "not-a-uuid", "00000000-0000-0000-0000-000000000000"} {
+		if _, err := f.svc.ActivateRule(f.ctx, p, id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("activate rule %q: %v, want ErrNotFound", id, err)
+		}
+		if _, err := f.svc.PauseRule(f.ctx, p, id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("pause rule %q: %v, want ErrNotFound", id, err)
+		}
+		if err := f.svc.DeleteWallet(f.ctx, p, id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("delete wallet %q: %v, want ErrNotFound", id, err)
+		}
+		if err := f.svc.DeleteBeneficiary(f.ctx, p, id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("delete beneficiary %q: %v, want ErrNotFound", id, err)
+		}
+	}
 }
