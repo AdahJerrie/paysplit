@@ -170,7 +170,7 @@ func TestSweepDecisions(t *testing.T) {
 		{"not found and no message at all", line("a", old, ""), errs(payment.ErrNotFound),
 			"", reconcile.IssueUnknownToProvider, false, nil},
 
-		{"provider says reversed: book the reversal", line("a", old, reconcile.MessageCompleted), errs(fmt.Errorf("monnify: %w", payment.ErrReversed)),
+		{"provider says reversed: book the reversal", line("a", old, reconcile.MessageCompleted), errs(fmt.Errorf("hepaid: %w", payment.ErrReversed)),
 			"ps_a:reversed", "", false, func(t *testing.T, r reconcile.Report) {
 				if r.Reversed != 1 {
 					t.Fatalf("%+v", r)
@@ -447,7 +447,7 @@ func TestSweepLeavesMoneyInFlightWhenUnsure(t *testing.T) {
 // The provider paid and took it back while the books still show the transfer
 // in flight: the sweep books both steps and the money returns to salary.
 func TestSweepBooksAReversalReportedByTheProvider(t *testing.T) {
-	r, db, _ := realRig(t, 2*time.Hour, reconcile.MessageCompleted, errs(fmt.Errorf("monnify: %w", payment.ErrReversed)))
+	r, db, _ := realRig(t, 2*time.Hour, reconcile.MessageCompleted, errs(fmt.Errorf("hepaid: %w", payment.ErrReversed)))
 	for i := 0; i < 2; i++ {
 		rep, err := r.Sweep(context.Background())
 		if err != nil || (i == 0 && rep.Reversed != 1) || (i == 1 && rep.Checked != 0) {

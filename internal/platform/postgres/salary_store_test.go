@@ -185,12 +185,12 @@ func TestSalaryStoreRecordsTheProviderAndTheDatabaseKnowsOnlyRealOnes(t *testing
 	if err := f.pool.QueryRow(f.ctx, `SELECT provider FROM salary_accounts WHERE user_id = $1`, uid).Scan(&got); err != nil || got != "hepaid" {
 		t.Fatalf("provider = %q, %v", got, err)
 	}
-	// The default store still says monnify.
+	// The default store says hepaid.
 	u2 := f.newUser(t)
 	if _, err := postgres.NewSalaryStore(f.pool).Save(f.ctx, u2, newAcct()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.pool.QueryRow(f.ctx, `SELECT provider FROM salary_accounts WHERE user_id = $1`, u2).Scan(&got); err != nil || got != "monnify" {
+	if err := f.pool.QueryRow(f.ctx, `SELECT provider FROM salary_accounts WHERE user_id = $1`, u2).Scan(&got); err != nil || got != "hepaid" {
 		t.Fatalf("default provider = %q, %v", got, err)
 	}
 	// An unknown provider is refused by the database itself.
@@ -203,6 +203,7 @@ func TestSalaryStoreRecordsTheProviderAndTheDatabaseKnowsOnlyRealOnes(t *testing
 func TestInboxAcceptsHepaidEventsAndKeepsProvidersApart(t *testing.T) {
 	f := newKYCFixture(t)
 	id := "evt_" + fmt.Sprint(rand.Int64())
+	// "monnify" stays valid in the database for rows written before it was retired.
 	for _, p := range []string{"hepaid", "monnify"} {
 		if _, err := f.pool.Exec(f.ctx,
 			`INSERT INTO webhook_inbox (provider, event_id, event_type, payload) VALUES ($1, $2, 'ping', '{}')`, p, id); err != nil {

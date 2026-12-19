@@ -85,7 +85,7 @@ func TestWebhookStatusCodes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{res: tc.res, err: tc.err}, Log: slog.New(slog.NewTextHandler(&logs, nil))})
-			rec := do(t, h, "POST", "/webhooks/monnify", []byte(`{"a":1}`), "sig")
+			rec := do(t, h, "POST", "/webhooks/hepaid", []byte(`{"a":1}`), "sig")
 			if rec.Code != tc.want {
 				t.Fatalf("%d, want %d", rec.Code, tc.want)
 			}
@@ -100,11 +100,11 @@ func TestWebhookPassesBodyAndSignatureUntouched(t *testing.T) {
 	f := &whFake{}
 	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: f})
 	body := []byte("{\"eventType\": \"X\",  \"n\": 1.50}\n")
-	do(t, h, "POST", "/webhooks/monnify", body, "abc123")
+	do(t, h, "POST", "/webhooks/hepaid", body, "abc123")
 	if !bytes.Equal(f.body, body) || f.sig != "abc123" {
 		t.Fatalf("the signature covers the exact bytes: %q %q", f.body, f.sig)
 	}
-	do(t, h, "POST", "/webhooks/monnify", body, "")
+	do(t, h, "POST", "/webhooks/hepaid", body, "")
 	if f.sig != "" {
 		t.Fatal("a missing signature must reach the service as empty")
 	}
@@ -112,7 +112,7 @@ func TestWebhookPassesBodyAndSignatureUntouched(t *testing.T) {
 
 func TestWebhookDuplicateFlagIsReported(t *testing.T) {
 	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{res: webhook.Result{Duplicate: true}}})
-	if m := decode(t, do(t, h, "POST", "/webhooks/monnify", []byte("{}"), "s")); m["duplicate"] != true || m["received"] != true {
+	if m := decode(t, do(t, h, "POST", "/webhooks/hepaid", []byte("{}"), "s")); m["duplicate"] != true || m["received"] != true {
 		t.Fatalf("%v", m)
 	}
 }
@@ -120,11 +120,11 @@ func TestWebhookDuplicateFlagIsReported(t *testing.T) {
 func TestOversizedBodyIsRefusedWithoutCallingTheService(t *testing.T) {
 	f := &whFake{}
 	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: f})
-	rec := do(t, h, "POST", "/webhooks/monnify", bytes.Repeat([]byte("a"), (1<<20)+1), "s")
+	rec := do(t, h, "POST", "/webhooks/hepaid", bytes.Repeat([]byte("a"), (1<<20)+1), "s")
 	if rec.Code != 413 || f.n != 0 {
 		t.Fatalf("%d, service called %d times", rec.Code, f.n)
 	}
-	if rec := do(t, h, "POST", "/webhooks/monnify", bytes.Repeat([]byte("a"), 1<<20), "s"); rec.Code != 200 {
+	if rec := do(t, h, "POST", "/webhooks/hepaid", bytes.Repeat([]byte("a"), 1<<20), "s"); rec.Code != 200 {
 		t.Fatalf("a body at the limit is fine: %d", rec.Code)
 	}
 }
@@ -132,7 +132,7 @@ func TestOversizedBodyIsRefusedWithoutCallingTheService(t *testing.T) {
 func TestMethodsAndUnknownPaths(t *testing.T) {
 	f := &whFake{}
 	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: f})
-	if rec := do(t, h, "GET", "/webhooks/monnify", nil, ""); rec.Code != 405 {
+	if rec := do(t, h, "GET", "/webhooks/hepaid", nil, ""); rec.Code != 405 {
 		t.Fatalf("%d", rec.Code)
 	}
 	if rec := do(t, h, "POST", "/health", nil, ""); rec.Code != 405 {
@@ -149,7 +149,7 @@ func TestMethodsAndUnknownPaths(t *testing.T) {
 func TestLogsCarryNoBodyOrSignature(t *testing.T) {
 	var logs bytes.Buffer
 	h := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: &whFake{err: errors.New("boom")}, Log: slog.New(slog.NewTextHandler(&logs, nil))})
-	do(t, h, "POST", "/webhooks/monnify", []byte(`{"customerEmail":"ada@example.com","accountNumber":"0123456789"}`), "topsecretsignature")
+	do(t, h, "POST", "/webhooks/hepaid", []byte(`{"customerEmail":"ada@example.com","accountNumber":"0123456789"}`), "topsecretsignature")
 	for _, leak := range []string{"ada@example.com", "0123456789", "topsecretsignature"} {
 		if strings.Contains(logs.String(), leak) {
 			t.Fatalf("the log contains %q: %s", leak, logs.String())
@@ -168,14 +168,16 @@ func TestOnlyTheActiveProvidersWebhookRouteExists(t *testing.T) {
 	if rec.Code != 200 || wh.sig != "t=1,v1=abc" || wh.n != 1 {
 		t.Fatalf("hepaid route: %d sig=%q calls=%d", rec.Code, wh.sig, wh.n)
 	}
-	// The other provider's route is not served, so its webhooks are not accepted.
+	// The retired Monnify route is gone: its webhooks are not accepted.
 	if rec := do(t, h, "POST", "/webhooks/monnify", []byte(`{}`), "x"); rec.Code != 404 || wh.n != 1 {
-		t.Fatalf("monnify route on a hepaid server: %d calls=%d", rec.Code, wh.n)
+		t.Fatalf("the retired monnify route: %d calls=%d", rec.Code, wh.n)
 	}
 	// A signature in the wrong header is not read.
 	wh2 := &whFake{}
 	h2 := httpapi.New(httpapi.Deps{DB: pinger{}, Webhook: wh2, WebhookProvider: "hepaid", WebhookSignatureHeader: "HePaid-Signature"})
-	do(t, h2, "POST", "/webhooks/hepaid", []byte(`{}`), "wrong-header")
+	wrong := httptest.NewRequest("POST", "/webhooks/hepaid", strings.NewReader(`{}`))
+	wrong.Header.Set("X-Other-Signature", "wrong-header")
+	h2.ServeHTTP(httptest.NewRecorder(), wrong)
 	if wh2.sig != "" {
 		t.Fatalf("read the signature from the wrong header: %q", wh2.sig)
 	}

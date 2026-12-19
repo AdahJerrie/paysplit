@@ -16,7 +16,7 @@ func (f kycFixture) seedCredit(t *testing.T, uid string, amount int64, settled t
 	ref := fmt.Sprintf("hist-%d-%d", amount, settled.UnixNano())
 	must(t, f.pool.QueryRow(f.ctx,
 		`INSERT INTO salary_credits (user_id, provider, provider_reference, amount_kobo, settled_at)
-		 VALUES ($1, 'monnify', $2, $3, $4) RETURNING id`, uid, ref+uid, amount, settled).Scan(&creditID))
+		 VALUES ($1, 'hepaid', $2, $3, $4) RETURNING id`, uid, ref+uid, amount, settled).Scan(&creditID))
 	if execStatus == "" {
 		return creditID, ""
 	}

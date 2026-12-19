@@ -81,7 +81,7 @@ func (f svcFixture) credit(t *testing.T, salaryNaira int64) sqlcgen.SalaryCredit
 	t.Helper()
 	amount := money.Kobo(salaryNaira) * 100
 	c, err := f.q.InsertSalaryCredit(f.ctx, sqlcgen.InsertSalaryCreditParams{
-		UserID: f.user, Provider: "monnify", ProviderReference: "ref-" + f.uuid(t),
+		UserID: f.user, Provider: "hepaid", ProviderReference: "ref-" + f.uuid(t),
 		AmountKobo: int64(amount), SettledAt: tstz(time.Now()),
 	})
 	must(t, err)

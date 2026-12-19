@@ -13,15 +13,14 @@ import (
 	"paysplit/internal/ledger"
 	"paysplit/internal/money"
 	"paysplit/internal/platform/hepaid"
-	"paysplit/internal/platform/monnify"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/hepaidevent"
 	"paysplit/internal/testutil/memstore"
 	"paysplit/internal/webhook"
 )
 
 const (
-	secret = "sandbox-secret"
-	naira  = money.Kobo(100)
+	naira = money.Kobo(100)
 )
 
 type fixedClock time.Time
@@ -57,10 +56,7 @@ func newEnv(t *testing.T, rules []allocation.Rule) env {
 	db := memstore.New()
 	db.Accounts["user-1"] = split.Accounts{Salary: "salary-1", InFlight: "inflight-1"}
 	db.Wallets["savings"] = "user-1"
-	p, err := monnify.NewParser(secret)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := hepaidevent.Parser()
 	clock := fixedClock(payday)
 	return env{db: db, svc: webhook.NewService(p, memstore.WebhookStore{DB: db}, rulesFake{rules}, split.NewService(memstore.SplitStore{DB: db}, clock), clock)}
 }
@@ -76,17 +72,25 @@ func rules() []allocation.Rule {
 	}
 }
 
-func payIn(txRef, amount string) []byte {
-	return []byte(fmt.Sprintf(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":"user-1"},"transactionReference":%q,"paymentStatus":"PAID","amountPaid":%q}}`, txRef, amount))
+// payIn is a pay-in of amount naira (such as "600000.00") for user-1's
+// salary account. Its event id is derived from txRef.
+func payIn(txRef, amount string) []byte { return payInFor("user-1", txRef, amount) }
+
+func payInFor(account, txRef, amount string) []byte {
+	k, err := money.ParseNaira(amount)
+	if err != nil {
+		panic(err)
+	}
+	return hepaidevent.PayIn("evt_"+txRef, txRef, account, int64(k))
 }
 
 func (e env) send(body []byte) (webhook.Result, error) {
-	return e.svc.Handle(context.Background(), body, monnify.Sign(secret, body))
+	return e.svc.Handle(context.Background(), body, hepaidevent.Sign(body))
 }
 
 func TestPayInCreditsAndSplitsOnce(t *testing.T) {
 	e := newEnv(t, rules())
-	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	res, err := e.send(payIn("TXN-1", "600000.00"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +134,7 @@ func TestPayInCreditsAndSplitsOnce(t *testing.T) {
 	if kinds[split.NotifySalaryReceived] != 1 || kinds[split.NotifySplitExecuted] != 1 {
 		t.Fatalf("notes %v", kinds)
 	}
-	if row := e.db.Inbox["monnify|MNFY|1"]; row.Status != webhook.InboxProcessed {
+	if row := e.db.Inbox["hepaid|evt_TXN-1"]; row.Status != webhook.InboxProcessed {
 		t.Fatalf("inbox %+v", row)
 	}
 }
@@ -138,7 +142,7 @@ func TestPayInCreditsAndSplitsOnce(t *testing.T) {
 // The same webhook delivered again, and again: acknowledged, nothing changes.
 func TestReplayedPayInChangesNothing(t *testing.T) {
 	e := newEnv(t, rules())
-	body := payIn("MNFY|1", "600000.00")
+	body := payIn("TXN-1", "600000.00")
 	if _, err := e.send(body); err != nil {
 		t.Fatal(err)
 	}
@@ -164,14 +168,14 @@ func TestReplayedPayInChangesNothing(t *testing.T) {
 // inbox does not catch it) is still caught by the credit's unique reference.
 func TestSamePaymentUnderAnotherEventIDIsNotCreditedTwice(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatal(err)
 	}
 	salary, journals := e.db.Balance("salary-1"), len(e.db.Journals)
 
 	// Force a fresh inbox row for the same transaction reference.
-	delete(e.db.Inbox, "monnify|MNFY|1")
-	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	delete(e.db.Inbox, "hepaid|evt_TXN-1")
+	res, err := e.send(payIn("TXN-1", "600000.00"))
 	if err != nil || !res.Duplicate {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -182,7 +186,7 @@ func TestSamePaymentUnderAnotherEventIDIsNotCreditedTwice(t *testing.T) {
 
 func TestConcurrentDuplicateDeliveriesCreditOnce(t *testing.T) {
 	e := newEnv(t, rules())
-	body := payIn("MNFY|1", "600000.00")
+	body := payIn("TXN-1", "600000.00")
 	var wg sync.WaitGroup
 	errs := make([]error, 12)
 	start := make(chan struct{})
@@ -208,9 +212,9 @@ func TestConcurrentDuplicateDeliveriesCreditOnce(t *testing.T) {
 
 func TestBadSignatureTouchesNothing(t *testing.T) {
 	e := newEnv(t, rules())
-	body := payIn("MNFY|1", "600000.00")
+	body := payIn("TXN-1", "600000.00")
 	for name, sig := range map[string]string{
-		"wrong":   monnify.Sign("other", body),
+		"wrong":   hepaid.Sign("whsec_other0123456789", hepaidevent.At, body),
 		"missing": "",
 		"junk":    "zz",
 	} {
@@ -226,7 +230,7 @@ func TestBadSignatureTouchesNothing(t *testing.T) {
 
 func TestMalformedBodyIsRejectedAfterSignatureCheck(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send([]byte(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{}}`)); !errors.Is(err, webhook.ErrMalformed) {
+	if _, err := e.send([]byte(`{"type":"virtual_account.credited","mode":"Test","data":{}}`)); !errors.Is(err, webhook.ErrMalformed) {
 		t.Fatalf("got %v", err)
 	}
 	if len(e.db.Inbox) != 0 {
@@ -236,7 +240,7 @@ func TestMalformedBodyIsRejectedAfterSignatureCheck(t *testing.T) {
 
 func TestPayInWithoutActiveRulesLeavesCreditUnallocated(t *testing.T) {
 	e := newEnv(t, nil)
-	res, err := e.send(payIn("MNFY|1", "50000.00"))
+	res, err := e.send(payIn("TXN-1", "50000.00"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,11 +254,11 @@ func TestPayInWithoutActiveRulesLeavesCreditUnallocated(t *testing.T) {
 
 func TestPayInForUnknownAccountFailsAndIsRecorded(t *testing.T) {
 	e := newEnv(t, rules())
-	body := []byte(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":"nobody"},"transactionReference":"MNFY|9","paymentStatus":"PAID","amountPaid":"10.00"}}`)
+	body := payInFor("nobody", "TXN-9", "10.00")
 	if _, err := e.send(body); !errors.Is(err, webhook.ErrUnknownAccount) {
 		t.Fatalf("got %v", err)
 	}
-	row := e.db.Inbox["monnify|MNFY|9"]
+	row := e.db.Inbox["hepaid|evt_TXN-9"]
 	if row.Status != webhook.InboxFailed || row.Note == "" {
 		t.Fatalf("inbox %+v", row)
 	}
@@ -267,7 +271,7 @@ func TestPayInForUnknownAccountFailsAndIsRecorded(t *testing.T) {
 	if _, err := e.send(body); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if e.db.Inbox["monnify|MNFY|9"].Status != webhook.InboxProcessed {
+	if e.db.Inbox["hepaid|evt_TXN-9"].Status != webhook.InboxProcessed {
 		t.Fatal("retry did not reprocess the failed event")
 	}
 }
@@ -280,18 +284,18 @@ func TestFailedProcessingRollsBackEverything(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); !errors.Is(err, memstore.ErrInjected) {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); !errors.Is(err, memstore.ErrInjected) {
 		t.Fatalf("got %v", err)
 	}
 	if len(e.db.Credits) != 0 || len(e.db.Journals) != 0 || len(e.db.Executions) != 0 || len(e.db.Outbox) != 0 || len(e.db.Notes) != 0 {
 		t.Fatal("partial write survived")
 	}
-	if e.db.Inbox["monnify|MNFY|1"].Status != webhook.InboxFailed {
+	if e.db.Inbox["hepaid|evt_TXN-1"].Status != webhook.InboxFailed {
 		t.Fatal("failure not recorded")
 	}
 
 	e.db.FailPost = nil
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if len(e.db.Credits) != 1 || len(e.db.Executions) != 1 {
@@ -300,36 +304,36 @@ func TestFailedProcessingRollsBackEverything(t *testing.T) {
 }
 
 func transferRef(rule string) string {
-	k, _ := split.LineIdempotencyKey("credit-MNFY|1", rule)
+	k, _ := split.LineIdempotencyKey("credit-TXN-1", rule)
 	return split.TransferReference(k)
 }
 
 func disbursement(event, ref string) []byte {
-	return []byte(fmt.Sprintf(`{"eventType":%q,"eventData":{"reference":%q}}`, event, ref))
+	return hepaidevent.Transfer(hepaidevent.TransferID(event, ref), event, ref)
 }
 
 func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		e := newEnv(t, rules())
-		if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+		if _, err := e.send(disbursement("transfer.succeeded", transferRef("mother"))); err != nil {
 			t.Fatal(err)
 		}
 		if got := e.db.Balance("inflight-1"); got != 0 {
 			t.Fatalf("in-flight %d", got)
 		}
-		if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusSuccessful {
+		if got := e.db.Executions["exec-credit-TXN-1"].Status; got != split.StatusSuccessful {
 			t.Fatalf("execution %s", got)
 		}
 	})
 	t.Run("failure reverses to salary", func(t *testing.T) {
 		e := newEnv(t, rules())
-		if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
+		if _, err := e.send(disbursement("transfer.failed", transferRef("mother"))); err != nil {
 			t.Fatal(err)
 		}
 		if got := e.db.Balance("inflight-1"); got != 0 {
@@ -338,16 +342,16 @@ func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 		if got := e.db.Balance("salary-1"); got != 400_000*naira {
 			t.Fatalf("salary %d", got)
 		}
-		if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusPartiallyCompleted {
+		if got := e.db.Executions["exec-credit-TXN-1"].Status; got != split.StatusPartiallyCompleted {
 			t.Fatalf("execution %s", got)
 		}
 	})
 	t.Run("replayed", func(t *testing.T) {
 		e := newEnv(t, rules())
-		if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 			t.Fatal(err)
 		}
-		body := disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))
+		body := disbursement("transfer.succeeded", transferRef("mother"))
 		if _, err := e.send(body); err != nil {
 			t.Fatal(err)
 		}
@@ -359,38 +363,38 @@ func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 	})
 	t.Run("conflicting answer changes no books, raises an issue and is acknowledged", func(t *testing.T) {
 		e := newEnv(t, rules())
-		if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+		if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+		if _, err := e.send(disbursement("transfer.succeeded", transferRef("mother"))); err != nil {
 			t.Fatal(err)
 		}
 		journals := len(e.db.Journals)
-		res, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother")))
+		res, err := e.send(disbursement("transfer.failed", transferRef("mother")))
 		if err != nil {
 			t.Fatalf("a contradiction must be acknowledged, got %v", err)
 		}
 		if res.Note == "" || len(e.db.Journals) != journals {
 			t.Fatalf("%+v journals %d->%d", res, journals, len(e.db.Journals))
 		}
-		if e.db.Inbox["monnify|FAILED_DISBURSEMENT:"+transferRef("mother")].Status != webhook.InboxProcessed {
+		if e.db.Inbox["hepaid|"+hepaidevent.TransferID("transfer.failed", transferRef("mother"))].Status != webhook.InboxProcessed {
 			t.Fatal("the event is final: retrying it can never change the answer")
 		}
 		if _, ok := e.db.Issues["conflicting_outcome|"+transferRef("mother")]; !ok {
 			t.Fatalf("no reconciliation issue raised: %v", e.db.Issues)
 		}
 		// The same contradiction again (a retry, or a second event id) adds nothing.
-		if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil || len(e.db.Issues) != 1 {
+		if _, err := e.send(disbursement("transfer.failed", transferRef("mother"))); err != nil || len(e.db.Issues) != 1 {
 			t.Fatalf("err %v issues %d", err, len(e.db.Issues))
 		}
 	})
 	t.Run("unknown reference is ignored", func(t *testing.T) {
 		e := newEnv(t, rules())
-		res, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", "ps_00000000000000000000000000000000"))
+		res, err := e.send(disbursement("transfer.succeeded", "ps_00000000000000000000000000000000"))
 		if err != nil || res.Note == "" {
 			t.Fatalf("%+v %v", res, err)
 		}
-		if got := e.db.Inbox["monnify|SUCCESSFUL_DISBURSEMENT:ps_00000000000000000000000000000000"].Status; got != webhook.InboxIgnored {
+		if got := e.db.Inbox["hepaid|"+hepaidevent.TransferID("transfer.succeeded", "ps_00000000000000000000000000000000")].Status; got != webhook.InboxIgnored {
 			t.Fatalf("status %s", got)
 		}
 	})
@@ -398,15 +402,15 @@ func TestDisbursementWebhooksSettleTheLine(t *testing.T) {
 
 func TestUnsupportedEventsAreRecordedAndIgnored(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatal(err)
 	}
 	journals := len(e.db.Journals)
-	if _, err := e.send([]byte(`{"eventType":"SOMETHING_NEW","eventData":{}}`)); err != nil {
+	if _, err := e.send(hepaidevent.Event("evt_new", "something.new", "Test", `{}`)); err != nil {
 		t.Fatal(err)
 	}
 	for k, row := range e.db.Inbox {
-		if strings.HasPrefix(k, "monnify|SOMETHING_NEW:") && (row.Status != webhook.InboxIgnored || row.Note == "" || len(e.db.Journals) != journals) {
+		if k == "hepaid|evt_new" && (row.Status != webhook.InboxIgnored || row.Note == "" || len(e.db.Journals) != journals) {
 			t.Fatalf("%s %+v", k, row)
 		}
 	}
@@ -436,10 +440,10 @@ func hasNote(e env, kind string) bool {
 // earlier journals and the execution's final status are not touched.
 func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.succeeded", transferRef("mother"))); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.db.Balance("psp"); got != -500_000*naira {
@@ -447,7 +451,7 @@ func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 	}
 	journals := len(e.db.Journals)
 
-	res, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother")))
+	res, err := e.send(disbursement("transfer.reversed", transferRef("mother")))
 	if err != nil || res.Duplicate {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -463,20 +467,20 @@ func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 	if l := motherLine(t, e); l.Status != split.LineReversed || l.CompletedAt == nil {
 		t.Fatalf("line %+v", l)
 	}
-	if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusSuccessful {
+	if got := e.db.Executions["exec-credit-TXN-1"].Status; got != split.StatusSuccessful {
 		t.Fatalf("a final execution status must not change, got %s", got)
 	}
 	if !hasNote(e, split.NotifyTransferReversed) {
 		t.Fatal("the user was not told")
 	}
-	if got := e.db.Inbox["monnify|REVERSED_DISBURSEMENT:"+transferRef("mother")].Status; got != webhook.InboxProcessed {
+	if got := e.db.Inbox["hepaid|"+hepaidevent.TransferID("transfer.reversed", transferRef("mother"))].Status; got != webhook.InboxProcessed {
 		t.Fatalf("inbox %s", got)
 	}
 
 	// A replay, and the late success event, change nothing.
-	for _, ev := range []string{"REVERSED_DISBURSEMENT", "SUCCESSFUL_DISBURSEMENT"} {
+	for _, ev := range []string{"transfer.reversed", "transfer.succeeded"} {
 		res, err := e.send(disbursement(ev, transferRef("mother")))
-		if err != nil || (ev == "REVERSED_DISBURSEMENT" && !res.Duplicate) {
+		if err != nil || (ev == "transfer.reversed" && !res.Duplicate) {
 			t.Fatalf("%s: %+v %v", ev, res, err)
 		}
 		if len(e.db.Journals) != journals+1 {
@@ -485,7 +489,7 @@ func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 	}
 	// A failure after a reversal contradicts it: acknowledged, nothing booked,
 	// an issue raised.
-	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.failed", transferRef("mother"))); err != nil {
 		t.Fatalf("got %v", err)
 	}
 	if len(e.db.Journals) != journals+1 || len(e.db.Issues) != 1 {
@@ -497,13 +501,13 @@ func TestReversalAfterSuccessReturnsMoneyWithNewEntries(t *testing.T) {
 // same as in the right order: confirmed, then reversed.
 func TestReversalBeforeSuccessEventIsConfirmThenReverse(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.reversed", transferRef("mother"))); err != nil {
 		t.Fatal(err)
 	}
-	key, _ := split.LineIdempotencyKey("credit-MNFY|1", "mother")
+	key, _ := split.LineIdempotencyKey("credit-TXN-1", "mother")
 	for _, suffix := range []string{":payout_confirmed", ":payout_reversed"} {
 		if _, ok := e.db.Journals[key+suffix]; !ok {
 			t.Fatalf("missing journal %s", suffix)
@@ -516,11 +520,11 @@ func TestReversalBeforeSuccessEventIsConfirmThenReverse(t *testing.T) {
 		t.Fatalf("line %s", motherLine(t, e).Status)
 	}
 	// The wallet line succeeded and the transfer did not stay paid.
-	if got := e.db.Executions["exec-credit-MNFY|1"].Status; got != split.StatusPartiallyCompleted {
+	if got := e.db.Executions["exec-credit-TXN-1"].Status; got != split.StatusPartiallyCompleted {
 		t.Fatalf("execution %s", got)
 	}
 	journals := len(e.db.Journals)
-	if _, err := e.send(disbursement("SUCCESSFUL_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.succeeded", transferRef("mother"))); err != nil {
 		t.Fatalf("a late success event must be a no-op, got %v", err)
 	}
 	if len(e.db.Journals) != journals {
@@ -530,13 +534,13 @@ func TestReversalBeforeSuccessEventIsConfirmThenReverse(t *testing.T) {
 
 func TestReversalOfAFailedTransferBooksNothingAndRaisesAnIssue(t *testing.T) {
 	e := newEnv(t, rules())
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err != nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.send(disbursement("FAILED_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.failed", transferRef("mother"))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.send(disbursement("REVERSED_DISBURSEMENT", transferRef("mother"))); err != nil {
+	if _, err := e.send(disbursement("transfer.reversed", transferRef("mother"))); err != nil {
 		t.Fatalf("got %v", err)
 	}
 	if e.db.Balance("salary-1") != 400_000*naira {
@@ -551,7 +555,7 @@ func TestPayInForAnUnapprovedUserIsRecordedButNotSplit(t *testing.T) {
 	e := newEnv(t, rules())
 	elig := &eligFake{ok: false}
 	e.svc.WithEligibility(elig)
-	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	res, err := e.send(payIn("TXN-1", "600000.00"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +586,7 @@ func TestPayInForAnUnapprovedUserIsRecordedButNotSplit(t *testing.T) {
 	}
 	// A replay still changes nothing, and the credit stays available for a
 	// later manual run: no execution was burned.
-	if r, err := e.send(payIn("MNFY|1", "600000.00")); err != nil || !r.Duplicate {
+	if r, err := e.send(payIn("TXN-1", "600000.00")); err != nil || !r.Duplicate {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if len(e.db.Executions) != 0 {
@@ -593,7 +597,7 @@ func TestPayInForAnUnapprovedUserIsRecordedButNotSplit(t *testing.T) {
 func TestPayInForAnApprovedUserIsSplit(t *testing.T) {
 	e := newEnv(t, rules())
 	e.svc.WithEligibility(&eligFake{ok: true})
-	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	res, err := e.send(payIn("TXN-1", "600000.00"))
 	if err != nil || res.ExecutionID == "" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -603,7 +607,7 @@ func TestUnreadableEligibilityRollsBackSoTheRetryDecidesAgain(t *testing.T) {
 	e := newEnv(t, rules())
 	elig := &eligFake{err: errors.New("db down")}
 	e.svc.WithEligibility(elig)
-	if _, err := e.send(payIn("MNFY|1", "600000.00")); err == nil {
+	if _, err := e.send(payIn("TXN-1", "600000.00")); err == nil {
 		t.Fatal("an unreadable status must fail the event, not split it")
 	}
 	if len(e.db.Credits) != 0 || len(e.db.Journals) != 0 || len(e.db.Executions) != 0 {
@@ -611,7 +615,7 @@ func TestUnreadableEligibilityRollsBackSoTheRetryDecidesAgain(t *testing.T) {
 	}
 	// The provider retries; the status is readable now and approved.
 	elig.err, elig.ok = nil, true
-	res, err := e.send(payIn("MNFY|1", "600000.00"))
+	res, err := e.send(payIn("TXN-1", "600000.00"))
 	if err != nil || res.ExecutionID == "" {
 		t.Fatalf("%+v %v", res, err)
 	}

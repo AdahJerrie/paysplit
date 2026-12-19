@@ -88,7 +88,7 @@ func (f execFixture) credit(t *testing.T) sqlcgen.SalaryCredit {
 	t.Helper()
 	c, err := f.q.InsertSalaryCredit(f.ctx, sqlcgen.InsertSalaryCreditParams{
 		UserID:            f.uuid(t),
-		Provider:          "monnify",
+		Provider:          "hepaid",
 		ProviderReference: "ref-" + f.uuid(t),
 		AmountKobo:        600_000 * naira,
 		SettledAt:         tstz(time.Now()),
@@ -178,7 +178,7 @@ func TestDuplicateProviderReferenceRejected(t *testing.T) {
 func TestSalaryCreditRules(t *testing.T) {
 	f := newExecFixture(t)
 	ok := sqlcgen.InsertSalaryCreditParams{
-		UserID: f.uuid(t), Provider: "monnify", ProviderReference: "ref-" + f.uuid(t),
+		UserID: f.uuid(t), Provider: "hepaid", ProviderReference: "ref-" + f.uuid(t),
 		AmountKobo: 1, SettledAt: tstz(time.Now()),
 	}
 	tests := []struct {

@@ -8,15 +8,15 @@ import (
 	"time"
 
 	"paysplit/internal/payment"
-	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/reconcile"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/hepaidevent"
 )
 
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
-func signed(body []byte) string { return monnify.Sign(whSecret, body) }
+func signed(body []byte) string { return hepaidevent.Sign(body) }
 
 // findLine pages through every stale pending line (the database is shared and
 // holds other tests' lines) until it finds the one with this reference.
@@ -40,7 +40,7 @@ func findLine(t *testing.T, ctx context.Context, s *postgres.ReconcileStore, min
 
 func TestReconcileStoreListsStalePendingLinesWithMessageState(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	credit := w.creditID(t, txRef)
@@ -68,7 +68,7 @@ func TestReconcileStoreListsStalePendingLinesWithMessageState(t *testing.T) {
 	}
 
 	// Once settled the line is no longer pending, so it drops out.
-	_, err = w.wh.Handle(w.ctx, disb("SUCCESSFUL_DISBURSEMENT", ref), signed(disb("SUCCESSFUL_DISBURSEMENT", ref)))
+	_, err = w.wh.Handle(w.ctx, disb("transfer.succeeded", ref), signed(disb("transfer.succeeded", ref)))
 	must(t, err)
 	if _, ok := findLine(t, w.ctx, s, 0, ref); ok {
 		t.Fatal("a settled line is still listed")
@@ -77,7 +77,7 @@ func TestReconcileStoreListsStalePendingLinesWithMessageState(t *testing.T) {
 
 func TestReconcileStoreIssuesAreRecordedOncePerKindAndReference(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
@@ -115,7 +115,7 @@ func TestReconcileStoreIssuesAreRecordedOncePerKindAndReference(t *testing.T) {
 	if _, err := w.pool.Exec(w.ctx, `UPDATE reconciliation_issues SET detail='edited' WHERE reference=$1`, ref); err == nil {
 		t.Fatal("issue detail was edited")
 	}
-	_, err = w.pool.Exec(w.ctx, `UPDATE reconciliation_issues SET status='resolved', resolved_at=now(), resolved_note='checked with Monnify' WHERE reference=$1 AND kind='transfer_stuck_pending'`, ref)
+	_, err = w.pool.Exec(w.ctx, `UPDATE reconciliation_issues SET status='resolved', resolved_at=now(), resolved_note='checked with the provider' WHERE reference=$1 AND kind='transfer_stuck_pending'`, ref)
 	must(t, err)
 	if _, err := w.pool.Exec(w.ctx, `UPDATE reconciliation_issues SET status='open', resolved_at=NULL WHERE reference=$1 AND kind='transfer_stuck_pending'`, ref); err == nil {
 		t.Fatal("a resolved issue was reopened")
@@ -173,7 +173,7 @@ func TestIgnoredReversalWebhooksAreReportedOnce(t *testing.T) {
 // late webhook change nothing.
 func TestSweepSettlesALostWebhookOnPostgres(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	credit := w.creditID(t, txRef)
@@ -202,7 +202,7 @@ func TestSweepSettlesALostWebhookOnPostgres(t *testing.T) {
 		t.Fatalf("%d payout_confirmed journals", n)
 	}
 	// The late webhook is a no-op.
-	r2, err := w.wh.Handle(w.ctx, disb("SUCCESSFUL_DISBURSEMENT", ref), signed(disb("SUCCESSFUL_DISBURSEMENT", ref)))
+	r2, err := w.wh.Handle(w.ctx, disb("transfer.succeeded", ref), signed(disb("transfer.succeeded", ref)))
 	must(t, err)
 	_ = r2
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)

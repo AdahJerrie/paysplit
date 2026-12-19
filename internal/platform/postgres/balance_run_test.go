@@ -19,10 +19,10 @@ import (
 func leftoverFixture(t *testing.T) *whFixture {
 	t.Helper()
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
-	_, err = w.send(disb("FAILED_DISBURSEMENT", w.transferRef(t, w.creditID(t, txRef))))
+	_, err = w.send(disb("transfer.failed", w.transferRef(t, w.creditID(t, txRef))))
 	must(t, err)
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
 	return w
@@ -113,7 +113,7 @@ func TestConcurrentBalanceRunsAllocateTheMoneyOnce(t *testing.T) {
 func TestBalanceRunWaitsForCreditsThatAreNotSplitYet(t *testing.T) {
 	w := leftoverFixture(t)
 	w.rules = nil // the next salary arrives while the user has no active rules
-	_, err := w.send(w.payInBody("MNFY|"+w.uuid(t), "300000.00"))
+	_, err := w.send(w.payInBody("TXN-"+w.uuid(t), "300000.00"))
 	must(t, err)
 	w.rules = []allocation.Rule{w.bank}
 	_, err = w.svc.ExecuteBalance(w.ctx, w.user, 700_000*100, w.rules)

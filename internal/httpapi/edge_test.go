@@ -62,7 +62,7 @@ func TestHealthAndWebhookAreNeverLimited(t *testing.T) {
 		if rec := req(h, "GET", "/health", "203.0.113.5:1", nil); rec.Code != 200 {
 			t.Fatalf("health %d: %d", i, rec.Code)
 		}
-		if rec := req(h, "POST", "/webhooks/monnify", "203.0.113.5:1", nil); rec.Code == 429 {
+		if rec := req(h, "POST", "/webhooks/hepaid", "203.0.113.5:1", nil); rec.Code == 429 {
 			t.Fatalf("webhook %d was limited", i)
 		}
 	}
@@ -176,7 +176,7 @@ func TestWritesFromUnknownBrowserOriginsAreRefused(t *testing.T) {
 	if none.Code == 403 {
 		t.Fatal("no Origin (curl, server to server) must work")
 	}
-	wh := req(h, "POST", "/webhooks/monnify", "203.0.113.5:1", map[string]string{"Origin": "https://evil.example.net"})
+	wh := req(h, "POST", "/webhooks/hepaid", "203.0.113.5:1", map[string]string{"Origin": "https://evil.example.net"})
 	if wh.Code == 403 {
 		t.Fatal("the webhook is signed, not origin-checked")
 	}

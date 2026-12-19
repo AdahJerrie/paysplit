@@ -14,18 +14,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"paysplit/internal/allocation"
+	"paysplit/internal/money"
 	"paysplit/internal/payment"
 	"paysplit/internal/platform/hepaid"
-	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/postgres/sqlcgen"
 	"paysplit/internal/reconcile"
 	"paysplit/internal/split"
+	"paysplit/internal/testutil/hepaidevent"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
 )
-
-const whSecret = "sandbox-secret"
 
 type rulesFn func(ctx context.Context, userID string) ([]allocation.Rule, error)
 
@@ -48,8 +47,7 @@ func newWhFixture(t *testing.T) *whFixture {
 	w := &whFixture{svcFixture: f}
 	w.bank = f.toBank(t, 1, 100_000)
 	w.rules = []allocation.Rule{w.bank, f.toWallet(t, 2, f.savings, 200_000)}
-	p, err := monnify.NewParser(whSecret)
-	must(t, err)
+	p := hepaidevent.Parser()
 	clock := fixedNow(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
 	w.wh = webhook.NewService(p, postgres.NewWebhookStore(f.pool),
 		rulesFn(func(context.Context, string) ([]allocation.Rule, error) { return w.rules, nil }),
@@ -57,12 +55,20 @@ func newWhFixture(t *testing.T) *whFixture {
 	return w
 }
 
-func (w whFixture) payInBody(txRef, amount string) []byte {
-	return []byte(fmt.Sprintf(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":%q},"transactionReference":%q,"paymentStatus":"PAID","amountPaid":%q}}`, w.user, txRef, amount))
+// payInBody is a pay-in of amount naira (such as "600000.00") for the
+// fixture's user. The event id is the transaction reference.
+func (w whFixture) payInBody(txRef, amount string) []byte { return payInFor(w.user, txRef, amount) }
+
+func payInFor(account, txRef, amount string) []byte {
+	k, err := money.ParseNaira(amount)
+	if err != nil {
+		panic(err)
+	}
+	return hepaidevent.PayIn(txRef, txRef, account, int64(k))
 }
 
 func (w whFixture) send(body []byte) (webhook.Result, error) {
-	return w.wh.Handle(w.ctx, body, monnify.Sign(whSecret, body))
+	return w.wh.Handle(w.ctx, body, hepaidevent.Sign(body))
 }
 
 func (w whFixture) count(t *testing.T, query string, args ...any) int {
@@ -82,20 +88,20 @@ func (w whFixture) transferRef(t *testing.T, creditID string) string {
 
 func (w whFixture) creditID(t *testing.T, txRef string) string {
 	t.Helper()
-	c, err := w.q.GetSalaryCreditByProviderReference(w.ctx, sqlcgen.GetSalaryCreditByProviderReferenceParams{Provider: "monnify", ProviderReference: txRef})
+	c, err := w.q.GetSalaryCreditByProviderReference(w.ctx, sqlcgen.GetSalaryCreditByProviderReferenceParams{Provider: "hepaid", ProviderReference: txRef})
 	must(t, err)
 	return c.ID
 }
 
 func disb(event, ref string) []byte {
-	return []byte(fmt.Sprintf(`{"eventType":%q,"eventData":{"reference":%q}}`, event, ref))
+	return hepaidevent.Transfer(hepaidevent.TransferID(event, ref), event, ref)
 }
 
 // (a) A replayed pay-in webhook creates no second credit, journal or split,
 // whether it arrives later or at the same moment.
 func TestWebhookReplayCreatesNoSecondCreditJournalOrSplit(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	body := w.payInBody(txRef, "600000.00")
 
 	res, err := w.send(body)
@@ -127,8 +133,8 @@ func TestWebhookReplayCreatesNoSecondCreditJournalOrSplit(t *testing.T) {
 
 	wantBooks(t, w.books(t), 300_000, 100_000, 200_000, 0)
 	for what, q := range map[string]string{
-		"credits":    `SELECT count(*) FROM salary_credits WHERE provider='monnify' AND provider_reference=$1`,
-		"journals":   `SELECT count(*) FROM journals WHERE reference LIKE 'payin:monnify:' || $1`,
+		"credits":    `SELECT count(*) FROM salary_credits WHERE provider='hepaid' AND provider_reference=$1`,
+		"journals":   `SELECT count(*) FROM journals WHERE reference LIKE 'payin:hepaid:' || $1`,
 		"executions": `SELECT count(*) FROM split_executions e JOIN salary_credits c ON c.id = e.salary_credit_id WHERE c.provider_reference=$1`,
 		"lines":      `SELECT count(*) FROM execution_lines l JOIN split_executions e ON e.id=l.execution_id JOIN salary_credits c ON c.id=e.salary_credit_id WHERE c.provider_reference=$1`,
 	} {
@@ -146,7 +152,7 @@ func TestWebhookReplayCreatesNoSecondCreditJournalOrSplit(t *testing.T) {
 	if got := w.count(t, `SELECT count(*) FROM in_app_notifications WHERE user_id=$1 AND kind='salary_received'`, w.user); got != 1 {
 		t.Errorf("%d salary notifications", got)
 	}
-	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE provider='monnify' AND event_id=$1 AND status='processed'`, txRef); got != 1 {
+	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE provider='hepaid' AND event_id=$1 AND status='processed'`, txRef); got != 1 {
 		t.Errorf("%d inbox rows", got)
 	}
 }
@@ -155,14 +161,14 @@ func TestWebhookReplayCreatesNoSecondCreditJournalOrSplit(t *testing.T) {
 // successful.
 func TestWebhookConfirmedPayout(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	credit := w.creditID(t, txRef)
 	ref := w.transferRef(t, credit)
 	pspBefore := w.bal(t, w.psp)
 
-	_, err = w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.succeeded", ref))
 	must(t, err)
 
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
@@ -186,20 +192,20 @@ func TestWebhookConfirmedPayout(t *testing.T) {
 	}
 
 	// Replay and a conflicting answer.
-	r, err := w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	r, err := w.send(disb("transfer.succeeded", ref))
 	must(t, err)
 	if !r.Duplicate {
 		t.Fatal("replay not duplicate")
 	}
-	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
+	if _, err := w.send(disb("transfer.failed", ref)); err != nil {
 		t.Fatalf("a contradiction must be acknowledged, got %v", err)
 	}
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
-	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE event_id=$1 AND status='processed'`, "FAILED_DISBURSEMENT:"+ref); got != 1 {
+	if got := w.count(t, `SELECT count(*) FROM webhook_inbox WHERE event_id=$1 AND status='processed'`, hepaidevent.TransferID("transfer.failed", ref)); got != 1 {
 		t.Fatal("the contradicting event must be final in the inbox")
 	}
 	// A person is told: one open issue, tied to the line, however often it repeats.
-	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
+	if _, err := w.send(disb("transfer.failed", ref)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.count(t, `SELECT count(*) FROM reconciliation_issues WHERE kind=$1 AND reference=$2 AND status='open' AND line_id IS NOT NULL`,
@@ -214,14 +220,14 @@ func TestWebhookConfirmedPayout(t *testing.T) {
 // raised so a person can decide.
 func TestWebhookLateSuccessAfterFailureRaisesIssueAndKeepsBooks(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
-	_, err = w.send(disb("FAILED_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.failed", ref))
 	must(t, err)
 	before := w.books(t)
-	if _, err := w.send(disb("SUCCESSFUL_DISBURSEMENT", ref)); err != nil {
+	if _, err := w.send(disb("transfer.succeeded", ref)); err != nil {
 		t.Fatalf("late success must be acknowledged, got %v", err)
 	}
 	if after := w.books(t); after != before {
@@ -236,12 +242,12 @@ func TestWebhookLateSuccessAfterFailureRaisesIssueAndKeepsBooks(t *testing.T) {
 // execution and tells the user.
 func TestWebhookFailedPayoutReverses(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
 
-	_, err = w.send(disb("FAILED_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.failed", ref))
 	must(t, err)
 
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
@@ -271,16 +277,16 @@ func TestWebhookFailedPayoutReverses(t *testing.T) {
 // and the line's history stay. Replays change nothing.
 func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
-	_, err = w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.succeeded", ref))
 	must(t, err)
 	wantBooks(t, w.books(t), 300_000, 0, 200_000, 0)
 	pspBefore := w.bal(t, w.psp)
 
-	_, err = w.send(disb("REVERSED_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.reversed", ref))
 	must(t, err)
 
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
@@ -311,7 +317,7 @@ func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
 	}
 
 	// Replay, and a late success after the reversal: both change nothing.
-	r, err := w.send(disb("REVERSED_DISBURSEMENT", ref))
+	r, err := w.send(disb("transfer.reversed", ref))
 	must(t, err)
 	if !r.Duplicate {
 		t.Fatal("replay not duplicate")
@@ -319,7 +325,7 @@ func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
 	// A failed answer after a reversal contradicts the history: acknowledged,
 	// books untouched, and a person is told.
-	if _, err := w.send(disb("FAILED_DISBURSEMENT", ref)); err != nil {
+	if _, err := w.send(disb("transfer.failed", ref)); err != nil {
 		t.Fatalf("got %v", err)
 	}
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
@@ -332,12 +338,12 @@ func TestWebhookReversalAfterSuccessReturnsMoney(t *testing.T) {
 // transaction, so the money is never stuck in flight.
 func TestWebhookReversalBeforeSuccessBooksBothSteps(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
 
-	_, err = w.send(disb("REVERSED_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.reversed", ref))
 	must(t, err)
 
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
@@ -352,7 +358,7 @@ func TestWebhookReversalBeforeSuccessBooksBothSteps(t *testing.T) {
 		}
 	}
 	// The late success event is now a harmless duplicate-in-effect.
-	if _, err := w.send(disb("SUCCESSFUL_DISBURSEMENT", ref)); err != nil {
+	if _, err := w.send(disb("transfer.succeeded", ref)); err != nil {
 		t.Fatal(err)
 	}
 	wantBooks(t, w.books(t), 400_000, 0, 200_000, 0)
@@ -361,7 +367,7 @@ func TestWebhookReversalBeforeSuccessBooksBothSteps(t *testing.T) {
 // The line guard allows exactly one move out of a final status.
 func TestLineGuardAllowsOnlySuccessfulToReversed(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	ref := w.transferRef(t, w.creditID(t, txRef))
@@ -372,7 +378,7 @@ func TestLineGuardAllowsOnlySuccessfulToReversed(t *testing.T) {
 	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='reversed' WHERE id=$1`, line.ID); err == nil {
 		t.Fatal("pending -> reversed accepted")
 	}
-	_, err = w.send(disb("SUCCESSFUL_DISBURSEMENT", ref))
+	_, err = w.send(disb("transfer.succeeded", ref))
 	must(t, err)
 	// completed_at may not be touched by the reversal.
 	if _, err := w.pool.Exec(w.ctx, `UPDATE execution_lines SET status='reversed', completed_at=now() + interval '1 day' WHERE id=$1`, line.ID); err == nil {
@@ -396,14 +402,14 @@ func TestLineGuardAllowsOnlySuccessfulToReversed(t *testing.T) {
 func TestWebhookUnknownAccountFailsThenRetrySucceeds(t *testing.T) {
 	w := newWhFixture(t)
 	ghost := w.uuid(t)
-	txRef := "MNFY|" + w.uuid(t)
-	body := []byte(fmt.Sprintf(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"product":{"reference":%q},"transactionReference":%q,"paymentStatus":"PAID","amountPaid":"10.00"}}`, ghost, txRef))
+	txRef := "TXN-" + w.uuid(t)
+	body := payInFor(ghost, txRef, "10.00")
 
 	if _, err := w.send(body); !errors.Is(err, webhook.ErrUnknownAccount) {
 		t.Fatalf("got %v", err)
 	}
 	var status, msg string
-	must(t, w.pool.QueryRow(w.ctx, `SELECT status, error_message FROM webhook_inbox WHERE provider='monnify' AND event_id=$1`, txRef).Scan(&status, &msg))
+	must(t, w.pool.QueryRow(w.ctx, `SELECT status, error_message FROM webhook_inbox WHERE provider='hepaid' AND event_id=$1`, txRef).Scan(&status, &msg))
 	if status != "failed" || msg == "" {
 		t.Fatalf("inbox %s %q", status, msg)
 	}
@@ -418,7 +424,7 @@ func TestWebhookUnknownAccountFailsThenRetrySucceeds(t *testing.T) {
 	w.rules = nil
 	_, err := w.send(body)
 	must(t, err)
-	must(t, w.pool.QueryRow(w.ctx, `SELECT status FROM webhook_inbox WHERE provider='monnify' AND event_id=$1`, txRef).Scan(&status))
+	must(t, w.pool.QueryRow(w.ctx, `SELECT status FROM webhook_inbox WHERE provider='hepaid' AND event_id=$1`, txRef).Scan(&status))
 	if status != "processed" {
 		t.Fatalf("retry left status %s", status)
 	}
@@ -426,9 +432,9 @@ func TestWebhookUnknownAccountFailsThenRetrySucceeds(t *testing.T) {
 
 func TestWebhookBadSignatureNeverReachesTheDatabase(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	body := w.payInBody(txRef, "600000.00")
-	_, err := w.wh.Handle(w.ctx, body, monnify.Sign("wrong-secret", body))
+	_, err := w.wh.Handle(w.ctx, body, hepaid.Sign("whsec_wrong0123456789", hepaidevent.At, body))
 	if !errors.Is(err, webhook.ErrInvalidSignature) {
 		t.Fatalf("got %v", err)
 	}
@@ -476,7 +482,7 @@ func (okResolver) Resolve(context.Context, string, string) (payment.Destination,
 // second worker) never pays twice.
 func TestOutboxDuplicateProcessingNeverDoublePays(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	credit := w.creditID(t, txRef)
@@ -632,7 +638,7 @@ func TestConcurrentSettlementOfTwoLinesClosesExecution(t *testing.T) {
 	w := newWhFixture(t)
 	other := w.toBank(t, 3, 50_000)
 	w.rules = append(w.rules, other)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 	credit := w.creditID(t, txRef)
@@ -667,13 +673,13 @@ func TestConcurrentSettlementOfTwoLinesClosesExecution(t *testing.T) {
 // The guards freeze finished inbox and outbox rows.
 func TestInboxAndOutboxFinalRowsAreFrozen(t *testing.T) {
 	w := newWhFixture(t)
-	txRef := "MNFY|" + w.uuid(t)
+	txRef := "TXN-" + w.uuid(t)
 	_, err := w.send(w.payInBody(txRef, "600000.00"))
 	must(t, err)
 
-	_, err = w.pool.Exec(w.ctx, `UPDATE webhook_inbox SET status='failed' WHERE provider='monnify' AND event_id=$1`, txRef)
+	_, err = w.pool.Exec(w.ctx, `UPDATE webhook_inbox SET status='failed' WHERE provider='hepaid' AND event_id=$1`, txRef)
 	wantConstraint(t, err, "23514", "webhook_inbox_final_state")
-	_, err = w.pool.Exec(w.ctx, `UPDATE webhook_inbox SET payload='{}' WHERE provider='monnify' AND event_id=$1`, txRef)
+	_, err = w.pool.Exec(w.ctx, `UPDATE webhook_inbox SET payload='{}' WHERE provider='hepaid' AND event_id=$1`, txRef)
 	wantConstraint(t, err, "23514", "webhook_inbox_immutable")
 	_, err = w.pool.Exec(w.ctx, `DELETE FROM webhook_inbox WHERE event_id=$1`, txRef)
 	if err == nil {
@@ -720,8 +726,7 @@ func TestConcurrentPayInsDoNotDeadlockASmallPool(t *testing.T) {
 		var one int
 		return small.QueryRow(ctx, `SELECT 1`).Scan(&one)
 	}
-	p, err := monnify.NewParser(whSecret)
-	must(t, err)
+	p := hepaidevent.Parser()
 	clock := fixedNow(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
 	svc := webhook.NewService(p, postgres.NewWebhookStore(small),
 		rulesFn(func(ctx context.Context, _ string) ([]allocation.Rule, error) {
@@ -744,8 +749,8 @@ func TestConcurrentPayInsDoNotDeadlockASmallPool(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			body := w.payInBody(fmt.Sprintf("MNFY|pool-%s-%d", w.user, i), "600000.00")
-			_, err := svc.Handle(ctx, body, monnify.Sign(whSecret, body))
+			body := w.payInBody(fmt.Sprintf("TXN-pool-%s-%d", w.user, i), "600000.00")
+			_, err := svc.Handle(ctx, body, hepaidevent.Sign(body))
 			errs <- err
 		}(i)
 	}
@@ -770,10 +775,8 @@ func (e eligFn) CanDisburse(ctx context.Context, u string) (bool, error) { retur
 // database's balance triggers check both journals.
 func TestHepaidPayInBooksTheFeeAsAnExpenseOnce(t *testing.T) {
 	w := newWhFixture(t)
-	const secret = "whsec_0123456789abcdef"
-	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
-	p, err := hepaid.NewParser(hepaid.ParserConfig{Secret: secret, Mode: hepaid.ModeTest, Now: func() time.Time { return now }})
-	must(t, err)
+	now := hepaidevent.At
+	p := hepaidevent.Parser()
 	svc := webhook.NewService(p, postgres.NewWebhookStore(w.pool),
 		rulesFn(func(context.Context, string) ([]allocation.Rule, error) { return nil, nil }),
 		split.NewService(w.store, fixedNow(now)), fixedNow(now))
@@ -792,7 +795,7 @@ func TestHepaidPayInBooksTheFeeAsAnExpenseOnce(t *testing.T) {
 	salaryBefore := w.bal(t, w.salary)
 
 	for i := 0; i < 3; i++ { // the first delivery and two replays
-		_, err := svc.Handle(w.ctx, body, hepaid.Sign(secret, now, body))
+		_, err := svc.Handle(w.ctx, body, hepaidevent.Sign(body))
 		must(t, err)
 	}
 	fees, psp := feeBal()
