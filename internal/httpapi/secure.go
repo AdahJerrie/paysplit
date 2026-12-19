@@ -8,8 +8,11 @@ import (
 )
 
 // hstsMaxAge is one year, the value a browser needs before a domain can be
-// preloaded. It is sent only to a request that already arrived over TLS.
-const hstsMaxAge = "max-age=31536000; includeSubDomains"
+// preloaded. It is sent only to a request that already arrived over TLS, and
+// deliberately without includeSubDomains: that would pin every subdomain of
+// whatever apex this is served from to https for a year, including subdomains
+// this service knows nothing about, and it cannot be taken back quickly.
+const hstsMaxAge = "max-age=31536000"
 
 // secured sets the headers every answer carries and records which client asked,
 // so the identity service can count attempts per client as well as per email

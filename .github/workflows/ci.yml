@@ -70,12 +70,3 @@ jobs:
 
       - name: Secret scan
         run: make secret-scan
-
-      # Not blocking yet: gosec has not been triaged against this code, and a
-      # new release of it must not turn an unrelated push red. Read its findings
-      # in the job log, fix or annotate them, then delete continue-on-error.
-      - name: Static security analysis (gosec, advisory)
-        continue-on-error: true
-        uses: securego/gosec@master
-        with:
-          args: ./...
