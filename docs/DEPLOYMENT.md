@@ -71,7 +71,7 @@ If the console is not open to you yet, generate a secret yourself (`echo "whsec_
 curl -s $BASE/health      # {"status":"ok"}
 ```
 
-For the demo, set `BYTID_API_KEY`, and leave `KYC_SANDBOX_APPROVE=true` (sandbox only; delete it before using real providers).
+For the demo, set `BYTID_API_KEY`, and add `KYC_SANDBOX_APPROVE=true` by hand in the Render dashboard (sandbox only; delete it afterwards). It is deliberately not in `render.yaml`, so a redeploy cannot bring it back, and the app refuses to start with it on unless `HEPAID_SECRET_KEY` is a test key.
 
 ## 7. Free-tier behaviour to know about
 
