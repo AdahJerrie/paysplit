@@ -124,13 +124,15 @@ func run(log *slog.Logger) error {
 		log.Warn("email is not configured: verification and reset emails will wait in the outbox")
 	}
 	sweeper := &reconcile.Reconciler{
-		Store: postgres.NewReconcileStore(pool), Payments: payments, Settler: splitSvc,
+		Store: postgres.NewReconcileStore(pool), Payments: payments, Settler: splitSvc, MinAge: cfg.ReconcileMinAge,
 		OnSweep: func(r reconcile.Report, err error) {
 			if err != nil {
 				log.Error("reconciliation sweep failed", "error", err)
 				return
 			}
-			log.Info("reconciliation sweep", "report", fmt.Sprintf("%+v", r))
+			if r.Checked > 0 || r.IssuesRaised > 0 || r.Errors > 0 { // quiet when there is nothing to do
+				log.Info("reconciliation sweep", "report", fmt.Sprintf("%+v", r))
+			}
 		},
 	}
 
@@ -236,7 +238,7 @@ func run(log *slog.Logger) error {
 
 	errc := make(chan error, 4)
 	go func() { errc <- fmt.Errorf("transfer worker: %w", outbox.Run(ctx, 2*time.Second)) }()
-	go func() { errc <- fmt.Errorf("reconciliation: %w", sweeper.Run(ctx, 5*time.Minute)) }()
+	go func() { errc <- fmt.Errorf("reconciliation: %w", sweeper.Run(ctx, cfg.ReconcileEvery)) }()
 	go func() { errc <- fmt.Errorf("missed-run sweep: %w", catchUp.Run(ctx, time.Minute)) }()
 	go func() {
 		log.Info("listening", "addr", srv.Addr)

@@ -308,6 +308,26 @@ func TestHepaidSettingsAreChecked(t *testing.T) {
 	}
 }
 
+func TestReconcileTimingDefaultsFollowTheProvider(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.ReconcileMinAge != 5*time.Minute || c.ReconcileEvery != 5*time.Minute {
+		t.Fatalf("monnify: %+v %v", c, err)
+	}
+	c, err = config.Load(hepaidEnv(nil))
+	if err != nil || c.ReconcileMinAge != 10*time.Second || c.ReconcileEvery != 15*time.Second {
+		t.Fatalf("hepaid: %+v %v", c, err)
+	}
+	c, err = config.Load(hepaidEnv(map[string]string{"RECONCILE_MIN_AGE": "30s", "RECONCILE_INTERVAL": "1m"}))
+	if err != nil || c.ReconcileMinAge != 30*time.Second || c.ReconcileEvery != time.Minute {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	for _, v := range []string{"1s", "2h", "soon"} {
+		if _, err := config.Load(hepaidEnv(map[string]string{"RECONCILE_INTERVAL": v})); err == nil || !strings.Contains(err.Error(), "RECONCILE_INTERVAL") {
+			t.Errorf("%q accepted: %v", v, err)
+		}
+	}
+}
+
 func TestALiveKeyNeedsAnExplicitYes(t *testing.T) {
 	live := map[string]string{"HEPAID_SECRET_KEY": "hp_live_sk_abcdef123456"}
 	_, err := config.Load(hepaidEnv(live))

@@ -39,6 +39,14 @@ type Config struct {
 	HepaidWebhookSecretPrevious string
 	HepaidWebhookTolerance      time.Duration
 
+	// ReconcileMinAge is how old a pending transfer must be before the sweep
+	// asks the provider about it, and ReconcileEvery is the time between
+	// sweeps. The sweep is what settles transfers when no webhook arrives, so
+	// HePaid defaults to 10s and 15s; Monnify keeps 5m and 5m (a webhook
+	// normally gets there first).
+	ReconcileMinAge time.Duration
+	ReconcileEvery  time.Duration
+
 	// AllowLivePayments must be true (ALLOW_LIVE_PAYMENTS=yes) before the
 	// process will start with a live key or a non-sandbox Monnify address, so
 	// real money can only move on purpose.
@@ -229,6 +237,20 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.PaymentProvider == "hepaid" {
 		c.checkHepaid(getenv, &problems)
+	}
+	c.ReconcileMinAge, c.ReconcileEvery = 5*time.Minute, 5*time.Minute
+	if c.PaymentProvider == "hepaid" {
+		c.ReconcileMinAge, c.ReconcileEvery = 10*time.Second, 15*time.Second
+	}
+	for name, dst := range map[string]*time.Duration{"RECONCILE_MIN_AGE": &c.ReconcileMinAge, "RECONCILE_INTERVAL": &c.ReconcileEvery} {
+		if raw := clean(getenv(name)); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d < 5*time.Second || d > time.Hour {
+				problems = append(problems, name+" must be a duration from 5s to 1h, such as 30s")
+				continue
+			}
+			*dst = d
+		}
 	}
 	switch strings.ToLower(clean(getenv("ALLOW_LIVE_PAYMENTS"))) {
 	case "", "no", "false", "0":
