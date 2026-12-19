@@ -21,6 +21,9 @@ import (
 // retry is signed again with a new timestamp, so a late retry still passes.
 const DefaultTolerance = 5 * time.Minute
 
+// SimulatedPrefix starts the id of every event made by the deposit simulator.
+const SimulatedPrefix = "sim_"
+
 // ParserConfig configures webhook verification.
 type ParserConfig struct {
 	// Secret is the endpoint's signing secret, whsec_…, used exactly as shown.
@@ -159,6 +162,12 @@ func (p *Parser) Parse(body []byte) (webhook.Event, error) {
 		return webhook.Event{}, fmt.Errorf("%w: id, type and mode are required", webhook.ErrMalformed)
 	}
 	ev := webhook.Event{Provider: Provider, EventID: e.ID, Type: e.Type}
+	// Events made by `make simulate-deposit` carry this prefix, so they are
+	// recognisable in the inbox. A live server never accepts one.
+	if strings.HasPrefix(e.ID, SimulatedPrefix) && p.mode == ModeLive {
+		ev.Note = "simulated event refused on a live server"
+		return ev, nil
+	}
 	if e.Mode != p.mode {
 		ev.Note = "event is for " + strings.ToLower(e.Mode) + " mode, this server runs " + strings.ToLower(p.mode)
 		return ev, nil
@@ -198,7 +207,15 @@ func (p *Parser) parsePayIn(ev webhook.Event, data json.RawMessage) (webhook.Eve
 	if err != nil || amount <= 0 {
 		return webhook.Event{}, fmt.Errorf("%w: pay-in amount is not a whole number of kobo", webhook.ErrMalformed)
 	}
+	var fee money.Kobo
+	if f := strings.Trim(string(t.Fee), `"`); f != "" && f != "null" {
+		fee, err = money.ParseKobo(f)
+		if err != nil || fee >= amount {
+			return webhook.Event{}, fmt.Errorf("%w: pay-in fee is not a whole number of kobo below the amount", webhook.ErrMalformed)
+		}
+	}
 	ev.Kind = webhook.KindPayIn
+	ev.Fee = fee
 	ev.AccountRef = d.VirtualAccount.Reference
 	ev.TransactionRef = t.Reference
 	ev.Amount = amount

@@ -682,3 +682,33 @@ func TestEventsForTheOtherModeAreIgnored(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePayInFee(t *testing.T) {
+	p := newParser(t, nil)
+	ev, err := p.Parse(evt("evt_f", "virtual_account.credited", "Test", payInData))
+	if err != nil || ev.Fee != 46000 || ev.Amount != 2300000 {
+		t.Fatalf("%+v %v", ev, err)
+	}
+	noFee := strings.Replace(payInData, `"fee":46000,`, ``, 1)
+	if ev, err := p.Parse(evt("evt_g", "virtual_account.credited", "Test", noFee)); err != nil || ev.Fee != 0 {
+		t.Fatalf("absent fee: %+v %v", ev, err)
+	}
+	for name, fee := range map[string]string{"negative": `-1`, "fractional": `460.5`, "as large as the amount": `2300000`, "larger": `2300001`} {
+		bad := strings.Replace(payInData, `"fee":46000`, `"fee":`+fee, 1)
+		if _, err := p.Parse(evt("evt_h", "virtual_account.credited", "Test", bad)); !errors.Is(err, webhook.ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", name, err)
+		}
+	}
+}
+
+func TestSimulatedEventsAreRefusedOnALiveServer(t *testing.T) {
+	live := newParser(t, func(c *hepaid.ParserConfig) { c.Mode = hepaid.ModeLive })
+	ev, err := live.Parse(evt(hepaid.SimulatedPrefix+"1", "virtual_account.credited", "Live", payInData))
+	if err != nil || ev.Kind != webhook.KindIgnored || !strings.Contains(ev.Note, "simulated") {
+		t.Fatalf("%+v %v", ev, err)
+	}
+	test := newParser(t, nil)
+	if ev, err := test.Parse(evt(hepaid.SimulatedPrefix+"1", "virtual_account.credited", "Test", payInData)); err != nil || ev.Kind != webhook.KindPayIn {
+		t.Fatalf("a test server must accept it: %+v %v", ev, err)
+	}
+}
