@@ -91,6 +91,8 @@ type Service struct {
 	// AuditFailed is told when the audit write fails; the account is already
 	// created by then, so it is reported and not returned.
 	AuditFailed func(audit.Action, error)
+	// ProviderName is written to the audit record ("monnify", "hepaid").
+	ProviderName string
 }
 
 // Get returns the caller's own salary account, or ErrNotFound.
@@ -146,9 +148,16 @@ func (s *Service) Create(ctx context.Context, p identity.Principal) (Account, bo
 	}
 	created := saved == got
 	if created {
-		if err := s.Audit.Record(ctx, p.UserID, audit.SalaryAccountCreated, audit.Meta{"provider": "monnify"}); err != nil && s.AuditFailed != nil {
+		if err := s.Audit.Record(ctx, p.UserID, audit.SalaryAccountCreated, audit.Meta{"provider": s.providerName()}); err != nil && s.AuditFailed != nil {
 			s.AuditFailed(audit.SalaryAccountCreated, err)
 		}
 	}
 	return saved, created, nil
+}
+
+func (s *Service) providerName() string {
+	if s.ProviderName == "" {
+		return "unknown"
+	}
+	return s.ProviderName
 }

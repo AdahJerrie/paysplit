@@ -173,3 +173,49 @@ func TestSavingASalaryAccountOpensTheLedgerAccountsAPayInNeeds(t *testing.T) {
 		t.Fatalf("%+v %v accounts=%d", got, err, count())
 	}
 }
+
+func TestSalaryStoreRecordsTheProviderAndTheDatabaseKnowsOnlyRealOnes(t *testing.T) {
+	f := newKYCFixture(t)
+	uid := f.newUser(t)
+	st := postgres.NewSalaryStore(f.pool).ForProvider("hepaid")
+	if _, err := st.Save(f.ctx, uid, newAcct()); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := f.pool.QueryRow(f.ctx, `SELECT provider FROM salary_accounts WHERE user_id = $1`, uid).Scan(&got); err != nil || got != "hepaid" {
+		t.Fatalf("provider = %q, %v", got, err)
+	}
+	// The default store still says monnify.
+	u2 := f.newUser(t)
+	if _, err := postgres.NewSalaryStore(f.pool).Save(f.ctx, u2, newAcct()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(f.ctx, `SELECT provider FROM salary_accounts WHERE user_id = $1`, u2).Scan(&got); err != nil || got != "monnify" {
+		t.Fatalf("default provider = %q, %v", got, err)
+	}
+	// An unknown provider is refused by the database itself.
+	u3 := f.newUser(t)
+	if _, err := postgres.NewSalaryStore(f.pool).ForProvider("carrier-pigeon").Save(f.ctx, u3, newAcct()); err == nil {
+		t.Fatal("an unknown provider was accepted")
+	}
+}
+
+func TestInboxAcceptsHepaidEventsAndKeepsProvidersApart(t *testing.T) {
+	f := newKYCFixture(t)
+	id := "evt_" + fmt.Sprint(rand.Int64())
+	for _, p := range []string{"hepaid", "monnify"} {
+		if _, err := f.pool.Exec(f.ctx,
+			`INSERT INTO webhook_inbox (provider, event_id, event_type, payload) VALUES ($1, $2, 'ping', '{}')`, p, id); err != nil {
+			t.Fatalf("%s: the same event id under another provider must be accepted: %v", p, err)
+		}
+	}
+	// The same event twice from one provider is the idempotency key doing its job.
+	if _, err := f.pool.Exec(f.ctx,
+		`INSERT INTO webhook_inbox (provider, event_id, event_type, payload) VALUES ('hepaid', $1, 'ping', '{}')`, id); err == nil {
+		t.Fatal("a repeated hepaid event id was accepted")
+	}
+	if _, err := f.pool.Exec(f.ctx,
+		`INSERT INTO webhook_inbox (provider, event_id, event_type, payload) VALUES ('stripe', $1, 'ping', '{}')`, id); err == nil {
+		t.Fatal("an unknown provider was accepted")
+	}
+}

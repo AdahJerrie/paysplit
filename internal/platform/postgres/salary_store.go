@@ -16,12 +16,22 @@ import (
 type SalaryStore struct {
 	pool *pgxpool.Pool
 	q    *sqlcgen.Queries
+	// provider is recorded with each new account. Monnify unless changed.
+	provider string
 }
 
 var _ salaryacct.Store = (*SalaryStore)(nil)
 
 func NewSalaryStore(pool *pgxpool.Pool) *SalaryStore {
-	return &SalaryStore{pool: pool, q: sqlcgen.New(pool)}
+	return &SalaryStore{pool: pool, q: sqlcgen.New(pool), provider: "monnify"}
+}
+
+// ForProvider returns a store that records the given provider name ("monnify"
+// or "hepaid") with the accounts it creates.
+func (s *SalaryStore) ForProvider(name string) *SalaryStore {
+	c := *s
+	c.provider = name
+	return &c
 }
 
 func toAccount(r sqlcgen.SalaryAccount) salaryacct.Account {
@@ -51,7 +61,7 @@ func (s *SalaryStore) Save(ctx context.Context, userID string, a salaryacct.Acco
 			return fmt.Errorf("open ledger accounts: %w", err)
 		}
 		r, err := q.InsertSalaryAccount(ctx, sqlcgen.InsertSalaryAccountParams{
-			UserID: userID, AccountNumber: a.Number, BankCode: a.BankCode, BankName: a.BankName, AccountName: a.AccountName,
+			UserID: userID, AccountNumber: a.Number, BankCode: a.BankCode, BankName: a.BankName, AccountName: a.AccountName, Provider: s.provider,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			r, err = q.GetSalaryAccount(ctx, userID)

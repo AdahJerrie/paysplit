@@ -30,8 +30,8 @@ func (q *Queries) GetSalaryAccount(ctx context.Context, userID string) (SalaryAc
 }
 
 const insertSalaryAccount = `-- name: InsertSalaryAccount :one
-INSERT INTO salary_accounts (user_id, account_number, bank_code, bank_name, account_name)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO salary_accounts (user_id, account_number, bank_code, bank_name, account_name, provider)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (user_id) DO NOTHING
 RETURNING user_id, provider, account_number, bank_code, bank_name, account_name, created_at
 `
@@ -42,6 +42,7 @@ type InsertSalaryAccountParams struct {
 	BankCode      string
 	BankName      string
 	AccountName   string
+	Provider      string
 }
 
 // Returns the row only when this call created it; a user's first account wins.
@@ -52,6 +53,7 @@ func (q *Queries) InsertSalaryAccount(ctx context.Context, arg InsertSalaryAccou
 		arg.BankCode,
 		arg.BankName,
 		arg.AccountName,
+		arg.Provider,
 	)
 	var i SalaryAccount
 	err := row.Scan(
