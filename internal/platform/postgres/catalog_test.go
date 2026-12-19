@@ -322,8 +322,11 @@ func TestCatalogTablesRefuseWhatTheyShould(t *testing.T) {
 type bankNames struct{}
 
 func (bankNames) ResolveAccount(_ context.Context, bank, number string) (string, error) {
-	if bank == "058" && number == "0123456789" {
+	switch {
+	case bank == "058" && number == "0123456789":
 		return "ADA OBI", nil
+	case bank == "058" && number == "9876543210":
+		return "ADA OBI NEW", nil
 	}
 	return "", payment.ErrAccountNotFound
 }
@@ -346,5 +349,44 @@ func TestCatalogIdsThatAreNotUUIDsAreNotFound(t *testing.T) {
 		if err := f.svc.DeleteBeneficiary(f.ctx, p, id); !errors.Is(err, access.ErrNotFound) {
 			t.Errorf("delete beneficiary %q: %v, want ErrNotFound", id, err)
 		}
+	}
+}
+
+// The email that warns about a changed account must land in the real outbox,
+// in the same transaction as the change, so the worker will send it.
+func TestABankDetailChangeQueuesItsEmailInTheSameTransaction(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	b, err := f.svc.CreateBeneficiary(f.ctx, p, catalog.BeneficiaryInput{Name: "Mama", Category: catalog.BenFamily,
+		BankCode: "058", BankName: "GTBank", AccountNumber: "0123456789", AccountName: "ADA OBI"})
+	must(t, err)
+
+	queued := func() int {
+		var n int
+		must(t, f.pool.QueryRow(f.ctx,
+			`SELECT count(*) FROM outbox_messages WHERE topic = $1 AND payload->>'user_id' = $2
+			   AND payload->>'template' = $3`, catalog.TopicEmail, p.UserID, catalog.TemplateBeneficiaryChanged).Scan(&n))
+		return n
+	}
+	if n := queued(); n != 0 {
+		t.Fatalf("%d queued before the change", n)
+	}
+
+	in := catalog.BeneficiaryInput{Name: "Mama", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank",
+		AccountNumber: "9876543210", AccountName: "ignored"}
+	if _, err := f.svc.UpdateBeneficiary(f.ctx, p, b.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if n := queued(); n != 1 {
+		t.Fatalf("%d queued after the change", n)
+	}
+
+	// A refused change writes neither the new details nor an email.
+	in.AccountNumber = "0000000000"
+	if _, err := f.svc.UpdateBeneficiary(f.ctx, p, b.ID, in); err == nil {
+		t.Fatal("an unresolvable account was accepted")
+	}
+	if n := queued(); n != 1 {
+		t.Fatalf("%d queued after a refused change", n)
 	}
 }

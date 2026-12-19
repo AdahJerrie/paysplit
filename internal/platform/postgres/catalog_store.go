@@ -269,6 +269,14 @@ func (t *catalogTx) DeleteRule(ctx context.Context, id string) error {
 	return t.q.SoftDeleteRule(ctx, id)
 }
 
+// Enqueue is ON CONFLICT DO NOTHING: a repeated key is the same message.
+func (t *catalogTx) Enqueue(ctx context.Context, m catalog.OutboxMessage) error {
+	if err := t.q.EnqueueOutbox(ctx, sqlcgen.EnqueueOutboxParams{Topic: m.Topic, IdempotencyKey: m.Key, Payload: m.Payload}); err != nil {
+		return fmt.Errorf("enqueue %s: %w", m.Topic, err)
+	}
+	return nil
+}
+
 func (t *catalogTx) LastSalary(ctx context.Context, userID string) (money.Kobo, error) {
 	v, err := t.q.GetLastSalaryKobo(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {

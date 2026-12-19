@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -82,6 +83,23 @@ func signedIn(p identity.Principal) error {
 		return identity.ErrUnauthenticated
 	}
 	return nil
+}
+
+// alertBankDetailsChanged queues the email that tells the owner their money is
+// about to go somewhere new. A stolen session can still make this change; this
+// is how its owner finds out. It is enqueued in the same transaction as the
+// change, so the two cannot come apart, and it carries only the bank and the
+// last four digits, both already stored in the clear: the outbox is
+// append-only, so a person's name would stay in it for good.
+func (s *Service) alertBankDetailsChanged(ctx context.Context, tx Tx, b Beneficiary) error {
+	payload, err := json.Marshal(EmailJob{Template: TemplateBeneficiaryChanged, UserID: b.UserID, Data: map[string]any{
+		"bank": b.BankName, "account_last4": b.AccountLast4,
+	}})
+	if err != nil {
+		return fmt.Errorf("beneficiary change email: %w", err)
+	}
+	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail,
+		Key: "email:" + TemplateBeneficiaryChanged + ":" + s.newID(), Payload: payload})
 }
 
 func beneficiaryContext(id string) string { return "beneficiary.account:" + id }
@@ -269,6 +287,8 @@ func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, i
 				return &ConflictError{Reason: "a transfer to this beneficiary is still in progress; change the account when it finishes"}
 			}
 		}
+		// Where the money goes now, to compare with where it will go.
+		wasBank, wasLast4, wasAccountName := b.BankCode, b.AccountLast4, b.AccountName
 		var enc *string
 		b.Name, b.Category, b.Narration = in.Name, in.Category, in.Narration
 		b.BankCode, b.BankName = in.BankCode, in.BankName
@@ -283,7 +303,13 @@ func (s *Service) UpdateBeneficiary(ctx context.Context, p identity.Principal, i
 			enc, b.AccountLast4 = &e, secret.Last4(in.AccountNumber)
 		}
 		out = b
-		return tx.UpdateBeneficiary(ctx, b, enc)
+		if err := tx.UpdateBeneficiary(ctx, b, enc); err != nil {
+			return err
+		}
+		if b.BankCode != wasBank || b.AccountLast4 != wasLast4 || b.AccountName != wasAccountName {
+			return s.alertBankDetailsChanged(ctx, tx, b)
+		}
+		return nil
 	})
 	if err != nil {
 		return Beneficiary{}, err

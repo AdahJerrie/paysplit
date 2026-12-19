@@ -2,6 +2,7 @@ package catalog_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -642,3 +643,59 @@ func TestAuditFailureDoesNotUndoTheChange(t *testing.T) {
 type failingSink struct{}
 
 func (failingSink) Audit(context.Context, identity.AuditEvent) error { return errors.New("db down") }
+
+// A stolen session can still point a beneficiary at another account. This is
+// how the owner finds out: the email is queued in the same transaction as the
+// change, so neither can happen without the other.
+func TestABankDetailChangeQueuesAnEmailToTheOwner(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mama")
+	if n := len(e.db.Outbox()); n != 0 {
+		t.Fatalf("%d messages queued before any change", n)
+	}
+
+	// A change that leaves the money where it is: nothing to warn about.
+	in := catalog.BeneficiaryInput{Name: "Mum", Category: catalog.BenFamily, BankCode: "058", BankName: "GTBank", Narration: "rent"}
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.db.Outbox()); n != 0 {
+		t.Fatalf("a rename queued %d messages", n)
+	}
+
+	// A new account number: warn.
+	in.AccountNumber = "9876543210"
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	out := e.db.Outbox()
+	if len(out) != 1 {
+		t.Fatalf("%d messages queued", len(out))
+	}
+	if out[0].Topic != catalog.TopicEmail || !strings.HasPrefix(out[0].Key, "email:beneficiary_changed:") {
+		t.Fatalf("%+v", out[0])
+	}
+	var job catalog.EmailJob
+	if err := json.Unmarshal(out[0].Payload, &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Template != catalog.TemplateBeneficiaryChanged || job.UserID != e.me.UserID ||
+		job.Data["bank"] != "GTBank" || job.Data["account_last4"] != "3210" {
+		t.Fatalf("%+v", job)
+	}
+	// The outbox is append-only, so it must not keep a person's name or a
+	// whole account number.
+	if s := string(out[0].Payload); strings.Contains(s, "Mum") || strings.Contains(s, "ADA OBI") || strings.Contains(s, "9876543210") {
+		t.Fatalf("the queued payload holds personal data: %s", s)
+	}
+
+	// A change the bank refuses leaves nothing queued.
+	in.BankCode, in.BankName, in.AccountNumber = "044", "Access", "0000000000"
+	if _, err := e.svc.UpdateBeneficiary(ctx, e.me, b.ID, in); err == nil {
+		t.Fatal("an unresolvable account was accepted")
+	}
+	if n := len(e.db.Outbox()); n != 1 {
+		t.Fatalf("%d messages queued after a failed change", n)
+	}
+}

@@ -121,6 +121,29 @@ func (r Rule) toAllocation() allocation.Rule {
 		Method: r.Method, Amount: r.Amount, BPS: r.BPS, Priority: r.Priority, CreatedAt: r.CreatedAt}
 }
 
+// TopicEmail is the outbox topic the email worker reads, and
+// TemplateBeneficiaryChanged the email it renders for a changed account.
+const (
+	TopicEmail                 = "email.send"
+	TemplateBeneficiaryChanged = "beneficiary_changed"
+)
+
+// OutboxMessage is one row of the transactional outbox. A change to where money
+// goes and the email that tells its owner commit together or not at all.
+type OutboxMessage struct {
+	Topic   string
+	Key     string
+	Payload []byte
+}
+
+// EmailJob is the payload of an email.send message; the shape the other
+// contexts queue and internal/email renders.
+type EmailJob struct {
+	Template string         `json:"template"`
+	UserID   string         `json:"user_id"`
+	Data     map[string]any `json:"data,omitempty"`
+}
+
 // Store runs work in one transaction.
 type Store interface {
 	RunInTx(ctx context.Context, fn func(Tx) error) error
@@ -157,4 +180,7 @@ type Tx interface {
 
 	// LastSalary is the amount of the user's latest salary credit, 0 if none.
 	LastSalary(ctx context.Context, userID string) (money.Kobo, error)
+
+	// Enqueue adds an outbox message inside this transaction.
+	Enqueue(ctx context.Context, m OutboxMessage) error
 }

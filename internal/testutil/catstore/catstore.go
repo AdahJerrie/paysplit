@@ -23,6 +23,7 @@ type data struct {
 	Balances      map[string]money.Kobo
 	Pending       map[string]bool // beneficiary id -> transfer in progress
 	LastSalary    map[string]money.Kobo
+	Outbox        []catalog.OutboxMessage
 	seq           int
 }
 
@@ -40,6 +41,7 @@ func (d *data) clone() *data {
 	for k, v := range d.Beneficiaries {
 		c.Beneficiaries[k] = v
 	}
+	c.Outbox = append(c.Outbox, d.Outbox...)
 	for k, v := range d.AccountEnc {
 		c.AccountEnc[k] = v
 	}
@@ -80,6 +82,9 @@ func (db *DB) Deleted(id string) bool                    { return db.d.deleted[i
 func (db *DB) Ciphertext(benID string) string            { return db.d.AccountEnc[benID] }
 func (db *DB) CountRules() int                           { return len(db.d.Rules) }
 
+// Outbox is what committed transactions queued, in order.
+func (db *DB) Outbox() []catalog.OutboxMessage { return db.d.Outbox }
+
 var _ catalog.Store = (*DB)(nil)
 
 func (db *DB) RunInTx(ctx context.Context, fn func(catalog.Tx) error) error {
@@ -99,6 +104,11 @@ type tx struct {
 }
 
 func (t *tx) LockUser(context.Context, string) error { t.db.Locks++; return nil }
+
+func (t *tx) Enqueue(_ context.Context, m catalog.OutboxMessage) error {
+	t.d.Outbox = append(t.d.Outbox, m)
+	return nil
+}
 
 func (t *tx) next(prefix string) string {
 	t.d.seq++
