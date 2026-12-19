@@ -82,7 +82,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 	if err != nil {
 		return err
 	}
-	if err := s.allow(ctx, "register:"+digest(email), registerLimit, registerWindow); err != nil {
+	if err := s.allow(ctx, attemptKey(ctx, "register", email), registerLimit, registerWindow); err != nil {
 		return err
 	}
 	// Hashed even when the email is taken, so the two cases take the same time.
@@ -140,7 +140,7 @@ func (s *Service) ResendVerification(ctx context.Context, rawEmail string) error
 	if err != nil {
 		return &ValidationError{Fields: map[string]string{"email": err.Error()}}
 	}
-	if err := s.allow(ctx, "resend:"+digest(email), resendLimit, resendWindow); err != nil {
+	if err := s.allow(ctx, attemptKey(ctx, "resend", email), resendLimit, resendWindow); err != nil {
 		return err
 	}
 	return s.Store.RunInTx(ctx, func(tx Tx) error {
@@ -173,7 +173,7 @@ func (s *Service) Login(ctx context.Context, rawEmail, password string) (LoginRe
 	if err != nil {
 		return LoginResult{}, ErrInvalidCredentials
 	}
-	if err := s.allow(ctx, "login:"+digest(email), loginLimit, loginWindow); err != nil {
+	if err := s.allow(ctx, attemptKey(ctx, "login", email), loginLimit, loginWindow); err != nil {
 		return LoginResult{}, err
 	}
 	var user User
@@ -267,7 +267,7 @@ func (s *Service) RequestPasswordReset(ctx context.Context, rawEmail string) err
 	if err != nil {
 		return &ValidationError{Fields: map[string]string{"email": err.Error()}}
 	}
-	if err := s.allow(ctx, "reset:"+digest(email), resetLimit, resetWindow); err != nil {
+	if err := s.allow(ctx, attemptKey(ctx, "reset", email), resetLimit, resetWindow); err != nil {
 		return err
 	}
 	return s.Store.RunInTx(ctx, func(tx Tx) error {
@@ -406,6 +406,15 @@ func hashToken(raw string) []byte {
 }
 
 // digest is what rate-limit keys hold in place of an email address.
+// attemptKey counts an attempt against one email address under the client that
+// made it. Keying by address alone would let anybody who knows an address use
+// up its whole budget and lock its owner out of signing in or resetting their
+// password; keying by client alone would let one attacker work through every
+// address in turn. The two together bound both.
+func attemptKey(ctx context.Context, action, email string) string {
+	return action + ":" + digest(email) + ":" + ClientOf(ctx)
+}
+
 func digest(email string) string {
 	h := sha256.Sum256([]byte(email))
 	return hex.EncodeToString(h[:16])

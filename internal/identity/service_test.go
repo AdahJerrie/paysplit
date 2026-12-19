@@ -279,6 +279,53 @@ func TestLoginRateLimit(t *testing.T) {
 	}
 }
 
+// Knowing somebody's email address must not be enough to lock them out. An
+// attacker who burns the limit from one client leaves the owner's own client
+// untouched, for signing in and for asking to reset the password.
+func TestOneClientCannotLockAnotherOut(t *testing.T) {
+	r := newRig(t)
+	r.verified("a@example.com")
+	attacker := identity.WithClient(r.ctx, "203.0.113.9")
+	owner := identity.WithClient(r.ctx, "198.51.100.4")
+
+	for i := 0; i < 10; i++ {
+		if _, err := r.svc.Login(attacker, "a@example.com", "wrong password 1"); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	if _, err := r.svc.Login(attacker, "a@example.com", pw); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("the attacker's own client must be refused: %v", err)
+	}
+	if _, err := r.svc.Login(owner, "a@example.com", pw); err != nil {
+		t.Fatalf("the owner was locked out: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		must(t, r.svc.RequestPasswordReset(attacker, "a@example.com"))
+	}
+	if err := r.svc.RequestPasswordReset(attacker, "a@example.com"); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("the attacker's own client must be refused: %v", err)
+	}
+	if err := r.svc.RequestPasswordReset(owner, "a@example.com"); err != nil {
+		t.Fatalf("the owner cannot reset their password: %v", err)
+	}
+}
+
+// The limit still holds per client, so one client cannot work through every
+// address either: each address it tries has its own small budget.
+func TestTheLimitStillHoldsForOneClientAcrossAddresses(t *testing.T) {
+	r := newRig(t)
+	r.verified("a@example.com")
+	ctx := identity.WithClient(r.ctx, "203.0.113.9")
+	for i := 0; i < 10; i++ {
+		if _, err := r.svc.Login(ctx, "a@example.com", "wrong password 1"); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	if _, err := r.svc.Login(ctx, "a@example.com", "wrong password 1"); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestVerificationResendIsLimitedAndSilentForUnknownAddresses(t *testing.T) {
 	r := newRig(t)
 	must(t, r.register("a@example.com"))

@@ -159,6 +159,32 @@ type Limiter interface {
 	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error)
 }
 
+type clientCtxKey struct{}
+
+// UnknownClient is counted when nothing called WithClient. Every attempt then
+// shares one bucket per email address, which is what WithClient exists to avoid.
+const UnknownClient = "unknown"
+
+// WithClient records which client an attempt came from (an address, or an
+// address range). The attempt limits that protect one email address are keyed
+// by address and client together, so somebody who knows a person's email cannot
+// spend that person's whole budget and leave them unable to sign in or reset
+// their password. Every HTTP request through httpapi carries it.
+func WithClient(ctx context.Context, client string) context.Context {
+	if client == "" {
+		client = UnknownClient
+	}
+	return context.WithValue(ctx, clientCtxKey{}, client)
+}
+
+// ClientOf returns what WithClient recorded, or UnknownClient.
+func ClientOf(ctx context.Context) string {
+	if c, ok := ctx.Value(clientCtxKey{}).(string); ok && c != "" {
+		return c
+	}
+	return UnknownClient
+}
+
 // Hasher is the password hashing port (argon2id in production).
 type Hasher interface {
 	Hash(password string) (string, error)
