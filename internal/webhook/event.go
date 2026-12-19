@@ -42,6 +42,10 @@ type Event struct {
 	AccountRef     string // the reserved account's reference; maps to a user
 	TransactionRef string // the provider's transaction reference
 	Amount         money.Kobo
+	// Fee is what the provider kept out of Amount. PaySplit bears it: the user
+	// is credited Amount and the fee is booked as an expense (ADR-036). Zero
+	// when the provider took none or does not say.
+	Fee money.Kobo
 
 	// KindTransferSettled
 	TransferRef string

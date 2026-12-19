@@ -61,6 +61,7 @@ const (
 	EventPayoutConfirmed  JournalEvent = "payout_confirmed"
 	EventPayoutFailed     JournalEvent = "payout_failed"
 	EventPayoutReversed   JournalEvent = "payout_reversed"
+	EventProviderFee      JournalEvent = "provider_fee"
 )
 
 // Outbox topics. A message is committed in the same transaction as the work

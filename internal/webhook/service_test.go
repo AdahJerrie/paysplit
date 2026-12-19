@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"paysplit/internal/allocation"
+	"paysplit/internal/ledger"
 	"paysplit/internal/money"
+	"paysplit/internal/platform/hepaid"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/split"
 	"paysplit/internal/testutil/memstore"
@@ -612,5 +614,100 @@ func TestUnreadableEligibilityRollsBackSoTheRetryDecidesAgain(t *testing.T) {
 	res, err := e.send(payIn("MNFY|1", "600000.00"))
 	if err != nil || res.ExecutionID == "" {
 		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// ---- provider fees (ADR-036) ----
+
+const hepaidSecret = "whsec_0123456789abcdef"
+
+func newHepaidEnv(t *testing.T) env {
+	t.Helper()
+	db := memstore.New()
+	db.Accounts["user-1"] = split.Accounts{Salary: "salary-1", InFlight: "inflight-1"}
+	p, err := hepaid.NewParser(hepaid.ParserConfig{Secret: hepaidSecret, Mode: hepaid.ModeTest, Now: func() time.Time { return payday }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := fixedClock(payday)
+	return env{db: db, svc: webhook.NewService(p, memstore.WebhookStore{DB: db}, rulesFake{}, split.NewService(memstore.SplitStore{DB: db}, clock), clock)}
+}
+
+func hepaidPayIn(id, txRef string, amount, fee int64) []byte {
+	return []byte(fmt.Sprintf(`{"id":%q,"type":"virtual_account.credited","createdAt":"2026-12-25T09:00:00Z","mode":"Test","data":{"transaction":{"reference":%q,"status":"Succeeded","amount":%d,"amountPaid":%d,"fee":%d,"source":"VirtualAccount"},"virtualAccount":{"reference":"user-1","currency":"NGN"}}}`, id, txRef, amount, amount, fee))
+}
+
+func (e env) sendHepaid(body []byte) (webhook.Result, error) {
+	return e.svc.Handle(context.Background(), body, hepaid.Sign(hepaidSecret, payday, body))
+}
+
+func sum(ps []ledger.Posting, account string) (debit, credit money.Kobo) {
+	for _, p := range ps {
+		if p.AccountID != account {
+			continue
+		}
+		if p.Direction == ledger.Debit {
+			debit += p.Amount
+		} else {
+			credit += p.Amount
+		}
+	}
+	return
+}
+
+func TestProviderFeeIsBookedAsAnExpenseAndTheUserGetsTheFullAmount(t *testing.T) {
+	e := newHepaidEnv(t)
+	if _, err := e.sendHepaid(hepaidPayIn("evt_1", "TXN-1", 2_300_000, 46_000)); err != nil {
+		t.Fatal(err)
+	}
+	payin, fee := e.db.Journals["payin:hepaid:TXN-1"], e.db.Journals["fee:hepaid:TXN-1"]
+	if _, c := sum(payin, "salary-1"); c != 2_300_000 {
+		t.Fatalf("the user must be credited the full amount, got %d", c)
+	}
+	if d, _ := sum(payin, "psp"); d != 2_300_000 {
+		t.Fatalf("pay-in debits clearing %d", d)
+	}
+	if d, _ := sum(fee, "provider-fees"); d != 46_000 {
+		t.Fatalf("fee expense debit = %d", d)
+	}
+	if _, c := sum(fee, "psp"); c != 46_000 {
+		t.Fatalf("fee credits clearing %d", c)
+	}
+	// Clearing now equals what the provider really holds: amount less fee.
+	var net money.Kobo
+	for _, ref := range []string{"payin:hepaid:TXN-1", "fee:hepaid:TXN-1"} {
+		d, c := sum(e.db.Journals[ref], "psp")
+		net += d - c
+	}
+	if net != 2_254_000 {
+		t.Fatalf("clearing net = %d, want 2254000", net)
+	}
+}
+
+func TestProviderFeeIsBookedOnceWhateverTheDelivery(t *testing.T) {
+	e := newHepaidEnv(t)
+	body := hepaidPayIn("evt_1", "TXN-1", 2_300_000, 46_000)
+	if _, err := e.sendHepaid(body); err != nil {
+		t.Fatal(err)
+	}
+	// A replay of the same event, and the same payment under a new event id.
+	if res, err := e.sendHepaid(body); err != nil || !res.Duplicate {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if res, err := e.sendHepaid(hepaidPayIn("evt_2", "TXN-1", 2_300_000, 46_000)); err != nil || !res.Duplicate {
+		t.Fatalf("same payment, new event: %+v %v", res, err)
+	}
+	if n := len(e.db.Journals); n != 2 {
+		t.Fatalf("journals = %d, want pay-in and fee only", n)
+	}
+}
+
+func TestNoFeeMeansNoFeeJournal(t *testing.T) {
+	e := newHepaidEnv(t)
+	if _, err := e.sendHepaid(hepaidPayIn("evt_1", "TXN-1", 500_000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.db.Journals["fee:hepaid:TXN-1"]; ok || len(e.db.Journals) != 1 {
+		t.Fatalf("journals = %v", e.db.Journals)
 	}
 }

@@ -53,6 +53,9 @@ type Tx interface {
 	// InsertCredit returns created=false, and the existing id, if the provider
 	// reference was already credited.
 	InsertCredit(ctx context.Context, c NewCredit) (id string, created bool, err error)
+	// ProviderFeesAccount is the single expense account that provider fees are
+	// booked to.
+	ProviderFeesAccount(ctx context.Context) (string, error)
 }
 
 // Store runs fn in one transaction.
@@ -198,6 +201,20 @@ func (s *Service) payIn(ctx context.Context, tx Tx, ev Event, pre preflight, res
 	}
 	if err := tx.PostJournal(ctx, "payin:"+ev.Provider+":"+ev.TransactionRef, split.EventPayIn, postings); err != nil {
 		return err
+	}
+	if ev.Fee > 0 {
+		// Same transaction as the pay-in, and a reference that repeats with it.
+		feesAcct, err := tx.ProviderFeesAccount(ctx)
+		if err != nil {
+			return err
+		}
+		fp, err := ledger.ProviderFee(feesAcct, psp, ev.Fee)
+		if err != nil {
+			return err
+		}
+		if err := tx.PostJournal(ctx, "fee:"+ev.Provider+":"+ev.TransactionRef, split.EventProviderFee, fp); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Notify(ctx, split.Notification{

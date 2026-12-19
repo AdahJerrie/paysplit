@@ -45,6 +45,10 @@ func (s *WebhookStore) RecordFailure(ctx context.Context, provider, eventID, eve
 
 type webhookTx struct{ *splitTx }
 
+func (t *webhookTx) ProviderFeesAccount(ctx context.Context) (string, error) {
+	return ProviderFeesAccountID(ctx, t.tx)
+}
+
 // ClaimInbox: insert if new, then lock the row. A concurrent delivery of the
 // same event blocks on the insert (unique index) or on the row lock until the
 // first transaction ends, then reads its final status.

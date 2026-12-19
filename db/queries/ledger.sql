@@ -8,6 +8,14 @@ INSERT INTO ledger_accounts (kind, normal)
 VALUES ('psp_clearing', 'asset')
 ON CONFLICT DO NOTHING;
 
+-- name: EnsureProviderFeesAccount :exec
+INSERT INTO ledger_accounts (kind, normal)
+VALUES ('provider_fees', 'expense')
+ON CONFLICT DO NOTHING;
+
+-- name: GetProviderFeesAccountID :one
+SELECT id FROM ledger_accounts WHERE kind = 'provider_fees';
+
 -- name: GetPSPAccountID :one
 SELECT id FROM ledger_accounts WHERE kind = 'psp_clearing';
 

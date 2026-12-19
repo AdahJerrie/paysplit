@@ -47,6 +47,7 @@ type DB struct {
 	Accounts map[string]split.Accounts // by user
 	Wallets  map[string]string         // wallet id -> owner user
 	PSP      string
+	Fees     string // the provider-fees expense account
 
 	Executions map[string]split.NewExecution // by execution id
 	ExecIDs    map[string]string             // credit id -> execution id
@@ -71,6 +72,7 @@ func New() *DB {
 		Accounts:   map[string]split.Accounts{},
 		Wallets:    map[string]string{},
 		PSP:        "psp",
+		Fees:       "provider-fees",
 		Executions: map[string]split.NewExecution{},
 		ExecIDs:    map[string]string{},
 		Journals:   map[string][]ledger.Posting{},
@@ -82,7 +84,7 @@ func New() *DB {
 // read-only inside a transaction and are shared.
 func (d *DB) clone() *DB {
 	c := &DB{
-		Accounts: d.Accounts, Wallets: d.Wallets, PSP: d.PSP,
+		Accounts: d.Accounts, Wallets: d.Wallets, PSP: d.PSP, Fees: d.Fees,
 		Credits:    map[string]split.Credit{},
 		CreditRefs: map[string]string{},
 		Inbox:      map[string]InboxRow{},
@@ -218,6 +220,8 @@ func (t *Tx) InsertBalanceCredit(_ context.Context, user string, amount money.Ko
 }
 
 func (t *Tx) PSPAccount(context.Context) (string, error) { return t.db.PSP, nil }
+
+func (t *Tx) ProviderFeesAccount(context.Context) (string, error) { return t.db.Fees, nil }
 
 func (t *Tx) InsertExecution(_ context.Context, e split.NewExecution) (string, error) {
 	if _, dup := t.db.ExecIDs[e.CreditID]; dup {

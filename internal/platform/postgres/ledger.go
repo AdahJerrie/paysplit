@@ -30,6 +30,7 @@ const (
 	EventPayoutConfirmed  Event = "payout_confirmed"
 	EventPayoutFailed     Event = "payout_failed"
 	EventPayoutReversed   Event = "payout_reversed"
+	EventProviderFee      Event = "provider_fee"
 	EventWalletToSalary   Event = "wallet_to_salary"
 )
 
@@ -52,6 +53,16 @@ func PSPAccountID(ctx context.Context, db sqlcgen.DBTX) (string, error) {
 		return "", fmt.Errorf("ensure psp account: %w", err)
 	}
 	return q.GetPSPAccountID(ctx)
+}
+
+// ProviderFeesAccountID returns the single provider-fees expense account,
+// creating it if needed.
+func ProviderFeesAccountID(ctx context.Context, db sqlcgen.DBTX) (string, error) {
+	q := sqlcgen.New(db)
+	if err := q.EnsureProviderFeesAccount(ctx); err != nil {
+		return "", fmt.Errorf("ensure provider fees account: %w", err)
+	}
+	return q.GetProviderFeesAccountID(ctx)
 }
 
 // PostJournal writes one balanced journal inside the caller's transaction.

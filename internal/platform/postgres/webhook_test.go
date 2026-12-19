@@ -15,6 +15,7 @@ import (
 
 	"paysplit/internal/allocation"
 	"paysplit/internal/payment"
+	"paysplit/internal/platform/hepaid"
 	"paysplit/internal/platform/monnify"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/postgres/sqlcgen"
@@ -763,3 +764,71 @@ func TestConcurrentPayInsDoNotDeadlockASmallPool(t *testing.T) {
 type eligFn func(ctx context.Context, userID string) (bool, error)
 
 func (e eligFn) CanDisburse(ctx context.Context, u string) (bool, error) { return e(ctx, u) }
+
+// A pay-in with a provider fee: the user gets the whole amount, the fee is an
+// expense, clearing falls by it, and nothing is booked twice on a replay. The
+// database's balance triggers check both journals.
+func TestHepaidPayInBooksTheFeeAsAnExpenseOnce(t *testing.T) {
+	w := newWhFixture(t)
+	const secret = "whsec_0123456789abcdef"
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	p, err := hepaid.NewParser(hepaid.ParserConfig{Secret: secret, Mode: hepaid.ModeTest, Now: func() time.Time { return now }})
+	must(t, err)
+	svc := webhook.NewService(p, postgres.NewWebhookStore(w.pool),
+		rulesFn(func(context.Context, string) ([]allocation.Rule, error) { return nil, nil }),
+		split.NewService(w.store, fixedNow(now)), fixedNow(now))
+
+	txRef := "TXN-" + w.uuid(t)
+	body := []byte(fmt.Sprintf(`{"id":"sim_%s","type":"virtual_account.credited","mode":"Test","data":{"transaction":{"reference":%q,"status":"Succeeded","amountPaid":2300000,"fee":46000,"source":"VirtualAccount"},"virtualAccount":{"reference":%q,"currency":"NGN"}}}`, w.uuid(t), txRef, w.user))
+	var feesBefore, pspBefore int64
+	feeBal := func() (fees, psp int64) {
+		must(t, w.pool.QueryRow(w.ctx, `
+			SELECT COALESCE(sum(CASE a.kind WHEN 'provider_fees' THEN CASE p.direction WHEN 'debit' THEN p.amount_kobo ELSE -p.amount_kobo END END), 0)::bigint,
+			       COALESCE(sum(CASE a.kind WHEN 'psp_clearing' THEN CASE p.direction WHEN 'debit' THEN p.amount_kobo ELSE -p.amount_kobo END END), 0)::bigint
+			  FROM postings p JOIN ledger_accounts a ON a.id = p.account_id`).Scan(&fees, &psp))
+		return
+	}
+	feesBefore, pspBefore = feeBal()
+	salaryBefore := w.bal(t, w.salary)
+
+	for i := 0; i < 3; i++ { // the first delivery and two replays
+		_, err := svc.Handle(w.ctx, body, hepaid.Sign(secret, now, body))
+		must(t, err)
+	}
+	fees, psp := feeBal()
+	if fees-feesBefore != 46_000 {
+		t.Fatalf("fees expense moved by %d, want 46000", fees-feesBefore)
+	}
+	if psp-pspBefore != 2_300_000-46_000 {
+		t.Fatalf("clearing moved by %d, want 2254000", psp-pspBefore)
+	}
+	if got := w.bal(t, w.salary) - salaryBefore; got != 2_300_000 {
+		t.Fatalf("the user was credited %d, want the full 2300000", got)
+	}
+	if n := w.count(t, `SELECT count(*) FROM journals WHERE reference IN ($1, $2)`, "payin:hepaid:"+txRef, "fee:hepaid:"+txRef); n != 2 {
+		t.Fatalf("journals = %d, want 2", n)
+	}
+}
+
+func TestProviderFeesAccountIsOneExpenseAccountWithNoUser(t *testing.T) {
+	w := newWhFixture(t)
+	a, err := postgres.ProviderFeesAccountID(w.ctx, w.pool)
+	must(t, err)
+	b, err := postgres.ProviderFeesAccountID(w.ctx, w.pool)
+	must(t, err)
+	if a != b {
+		t.Fatal("two provider fee accounts")
+	}
+	var userID *string
+	var normal string
+	must(t, w.pool.QueryRow(w.ctx, `SELECT user_id::text, normal FROM ledger_accounts WHERE id = $1`, a).Scan(&userID, &normal))
+	if userID != nil || normal != "expense" {
+		t.Fatalf("user %v normal %s", userID, normal)
+	}
+	if _, err := w.pool.Exec(w.ctx, `INSERT INTO ledger_accounts (user_id, kind, normal) VALUES ($1, 'provider_fees', 'expense')`, w.user); err == nil {
+		t.Fatal("a per-user fees account was accepted")
+	}
+	if _, err := w.pool.Exec(w.ctx, `INSERT INTO ledger_accounts (kind, normal) VALUES ('provider_fees', 'liability')`); err == nil {
+		t.Fatal("a fees account with the wrong normal side was accepted")
+	}
+}

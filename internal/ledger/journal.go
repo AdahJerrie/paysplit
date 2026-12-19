@@ -14,6 +14,8 @@ type Normal string
 const (
 	NormalAsset     Normal = "asset"
 	NormalLiability Normal = "liability"
+	// NormalExpense increases on debit, like an asset (provider fees).
+	NormalExpense Normal = "expense"
 )
 
 type Direction string
@@ -95,7 +97,7 @@ func Balance(normal Normal, postings []Posting) (money.Kobo, error) {
 		}
 	}
 	switch normal {
-	case NormalAsset:
+	case NormalAsset, NormalExpense:
 		return debits - credits, nil
 	case NormalLiability:
 		return credits - debits, nil
@@ -118,6 +120,12 @@ func pair(debitAccount, creditAccount string, amount money.Kobo) ([]Posting, err
 // PayIn records settled salary: the PSP asset increases, and so does what PaySplit owes the user.
 func PayIn(pspAccount, salaryAccount string, amount money.Kobo) ([]Posting, error) {
 	return pair(pspAccount, salaryAccount, amount)
+}
+
+// ProviderFee books a fee the provider kept out of money that arrived: the
+// fees expense rises and the PSP clearing asset falls by the same amount.
+func ProviderFee(feesAccount, pspAccount string, fee money.Kobo) ([]Posting, error) {
+	return pair(feesAccount, pspAccount, fee)
 }
 
 // AllocateToWallet moves salary liability into a wallet liability. No provider call.

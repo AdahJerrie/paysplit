@@ -20,6 +20,28 @@ func (q *Queries) EnsurePSPAccount(ctx context.Context) error {
 	return err
 }
 
+const ensureProviderFeesAccount = `-- name: EnsureProviderFeesAccount :exec
+INSERT INTO ledger_accounts (kind, normal)
+VALUES ('provider_fees', 'expense')
+ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) EnsureProviderFeesAccount(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, ensureProviderFeesAccount)
+	return err
+}
+
+const getProviderFeesAccountID = `-- name: GetProviderFeesAccountID :one
+SELECT id FROM ledger_accounts WHERE kind = 'provider_fees'
+`
+
+func (q *Queries) GetProviderFeesAccountID(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, getProviderFeesAccountID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getAccountTotals = `-- name: GetAccountTotals :one
 SELECT a.normal,
        COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0)::bigint  AS debits,
