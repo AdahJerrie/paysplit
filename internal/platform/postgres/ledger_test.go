@@ -208,3 +208,102 @@ func TestSecondSalaryAccountRejected(t *testing.T) {
 	_, err = postgres.CreateUserAccount(f.ctx, f.pool, user, postgres.AccountSalary)
 	wantCode(t, err, "23505")
 }
+
+// The ledger being insert-only still left one hole: a *balanced pair* of
+// postings added to a journal that was committed long ago passes the balance
+// check, because the journal still sums to zero. That would rewrite what a
+// settled transaction says, so a posting may only join a journal being written
+// in the same transaction.
+func TestAPostingCannotJoinACommittedJournal(t *testing.T) {
+	f := setup(t)
+	ref := newID(t, f)
+	payIn, err := ledger.PayIn(f.psp, f.salary, 7_000)
+	must(t, err)
+	must(t, post(f, ref, postgres.EventPayIn, payIn))
+
+	var journalID string
+	must(t, f.pool.QueryRow(f.ctx, `SELECT id::text FROM journals WHERE reference = $1`, ref).Scan(&journalID))
+	salaryBefore := balance(t, f, f.salary)
+
+	// A balanced pair, so only the new guard can refuse it.
+	err = postgres.RunInTx(f.ctx, f.pool, func(tx pgx.Tx) error {
+		for _, p := range []struct {
+			account, direction string
+		}{{f.psp, "debit"}, {f.salary, "credit"}} {
+			if _, e := tx.Exec(f.ctx,
+				`INSERT INTO postings (journal_id, account_id, direction, amount_kobo, currency)
+				 VALUES ($1, $2, $3, 1000, 'NGN')`, journalID, p.account, p.direction); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	wantCode(t, err, "23001")
+	if got := balance(t, f, f.salary); got != salaryBefore {
+		t.Fatalf("salary moved from %d to %d", salaryBefore, got)
+	}
+}
+
+// A balance PaySplit holds for a person may never go below zero: that would say
+// the person owes PaySplit money, which no flow in the product can produce. The
+// check is deferred, so taking money out and putting it back inside one
+// transaction is still fine.
+func TestAUserAccountCannotBeOverdrawn(t *testing.T) {
+	f := setup(t)
+	payIn, err := ledger.PayIn(f.psp, f.salary, 5_000)
+	must(t, err)
+	must(t, post(f, newID(t, f), postgres.EventPayIn, payIn))
+	salary := balance(t, f, f.salary)
+
+	tooMuch, err := ledger.AllocateToWallet(f.salary, f.wallet, money.Kobo(salary)+1)
+	must(t, err)
+	wantCode(t, post(f, newID(t, f), postgres.EventWalletAllocation, tooMuch), "23514")
+	if got := balance(t, f, f.salary); got != salary {
+		t.Fatalf("salary moved from %d to %d", salary, got)
+	}
+
+	// Exactly the balance is allowed, and so is spending it and getting it back
+	// before the transaction commits.
+	all, err := ledger.AllocateToWallet(f.salary, f.wallet, money.Kobo(salary))
+	must(t, err)
+	must(t, post(f, newID(t, f), postgres.EventWalletAllocation, all))
+	back, err := ledger.WalletToSalary(f.wallet, f.salary, money.Kobo(salary))
+	must(t, err)
+	out, err := ledger.AllocateToWallet(f.salary, f.wallet, money.Kobo(salary))
+	must(t, err)
+	ref1, ref2 := newID(t, f), newID(t, f)
+	must(t, postgres.RunInTx(f.ctx, f.pool, func(tx pgx.Tx) error {
+		if e := postgres.PostJournal(f.ctx, tx, ref1, postgres.EventWalletToSalary, back); e != nil {
+			return e
+		}
+		return postgres.PostJournal(f.ctx, tx, ref2, postgres.EventWalletAllocation, out)
+	}))
+	if got := balance(t, f, f.salary); got != 0 {
+		t.Fatalf("salary = %d, want 0", got)
+	}
+}
+
+// The platform's own accounts are not covered: clearing swings either way by
+// design (money is out with the provider between a payout and its confirmation).
+func TestThePlatformAccountsAreNotCappedAtZero(t *testing.T) {
+	f := setup(t)
+	user := newID(t, f)
+	inFlight, err := postgres.CreateUserAccount(f.ctx, f.pool, user, postgres.AccountInFlight)
+	must(t, err)
+	salary, err := postgres.CreateUserAccount(f.ctx, f.pool, user, postgres.AccountSalary)
+	must(t, err)
+	payIn, err := ledger.PayIn(f.psp, salary, 3_000)
+	must(t, err)
+	must(t, post(f, newID(t, f), postgres.EventPayIn, payIn))
+	start, err := ledger.StartPayout(salary, inFlight, 3_000)
+	must(t, err)
+	must(t, post(f, newID(t, f), postgres.EventPayoutStarted, start))
+	// Confirming debits in-flight and credits clearing, taking clearing below
+	// what this test put in. It must be allowed.
+	done, err := ledger.ConfirmPayout(inFlight, f.psp, 3_000)
+	must(t, err)
+	must(t, post(f, newID(t, f), postgres.EventPayoutConfirmed, done))
+	if got := balance(t, f, inFlight); got != 0 {
+		t.Fatalf("in-flight = %d", got)
+	}
+}
