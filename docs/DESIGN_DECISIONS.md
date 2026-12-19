@@ -498,5 +498,29 @@
   8. **Database.** Migration 00015 lets `hepaid` into `webhook_inbox.provider` and `salary_accounts.provider`. Salary accounts record the provider that made them.
 - **Why:** the PRD does not name a provider, and the demo must show a transfer completing.
 - **Refused:** a fixed idempotency key; treating 422 as rejected (it covers an empty balance); a second adapter hidden behind an `if` in the Monnify package; building Monnify's OTP step.
-- **Not yet built (next patches):** booking HePaid's fee (a pay-in is credited at `amountPaid` and the fee is ignored until ADR-036), a way to simulate a deposit (ADR-037), deleting Monnify.
+- **Not yet built (next patches):** deleting Monnify. Fees are ADR-036 and the deposit simulator is ADR-037.
+- **Found by the first live run (2026-12-19):** name enquiry, a salary account (a repeated reference returned the same account) and a ₦100 transfer to `successful` all passed with the adapter. HePaid's console was not available (no account creation), so no webhook secret exists yet; the server runs with a secret we generate, and transfers settle through the reconciliation sweep (`RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL`: 10 s and 15 s for HePaid, 5 m and 5 m for Monnify).
 - **Assumptions to confirm with real runs:** that the body `id` equals the `HePaid-Event-Id` header and is stable across retries; the shape of a failed and a reversed payout; why a salary account's `accountName` came back as "Pay"; that a repeated transfer reference answers 409 `duplicate_reference`. `make live-hepaid` logs the last one.
+
+## ADR-036: PaySplit bears the provider fee, booked as its own expense
+
+- **Decision:**
+  1. **Who pays.** The PRD is silent on who bears provider fees. It requires only that fees be visible (FR-11, FR-22, FR-23 and the open decision "Transaction limits and fees" in section 14). PaySplit bears them: a user is credited exactly what the employer paid (`amountPaid`).
+  2. **Books.** Migration 00016 adds one platform account, `provider_fees` (kind of expense: it increases on debit, `normal = 'expense'`, no user). A pay-in with a fee posts two journals in the same transaction: `pay_in` (debit `psp_clearing`, credit the user's salary, for `amountPaid`, unchanged) and `provider_fee` (debit `provider_fees`, credit `psp_clearing`, for the fee), referenced `fee:<provider>:<transaction reference>`. `psp_clearing` therefore equals what the provider really holds for us: amount less fee. A replay or the same payment under a new event id books neither journal twice (the credit's unique provider reference stops it first).
+  3. **Parsing.** The fee comes from `transaction.fee` as whole kobo. A fee that is missing is zero. A fee that is negative, fractional or not below the amount makes the event malformed (400), so a bad fee can never credit a user.
+  4. **Payout fees.** HePaid charges a transfer fee on top of the amount and keeps it on a reversal. The test server charged 0 on a ₦100 transfer, and `payment.TransferStatus` does not carry a fee. Booking it needs the fee at settlement and a decision for reversals; it is not built.
+- **Why:** the fee is a cost of PaySplit's rail, not a deduction the user agreed to, and the evaluation's rule that the ledger must tie to the provider's balance holds only if the fee is booked.
+- **Refused:** deducting the fee from the user's credit (it changes what an employer's payment means and breaks FR-11's "amount received"); booking the fee inside the `pay_in` journal (a three-line journal hides the expense and changes a journal the earlier tests pin); a float or a percentage guess when `fee` is absent.
+- **Not built:** (a) the payout fee (see 4); (b) showing the fee to the user (FR-22 and FR-23 are about transfer fees); (c) a report of fees paid.
+- **Assumptions to confirm with real runs:** that `amountPaid` is what the payer sent and that HePaid credits our wallet `amountPaid` less `fee` (the docs say "amount less fee"); whether `transaction.fee` is ever fractional (then every such event would be refused as malformed, which is the safe direction).
+
+## ADR-037: A signed, simulated deposit, because HePaid's test server cannot make one
+
+- **Decision:**
+  1. **The gap.** HePaid documents no way to send money into a virtual account in test mode, and without a deposit nothing can be split. Without one the demo would show a payout but never a salary arriving.
+  2. **The tool.** `make simulate-deposit USER_ID=<id> AMOUNT=600000 [FEE=0]` (`cmd/simulate-deposit`) builds the `virtual_account.credited` event HePaid documents, signs it with `HEPAID_WEBHOOK_SECRET`, and posts it to `SIMULATE_TARGET_URL/webhooks/hepaid`. The server verifies the signature and processes it like any event, so the credit, the fee journal, eligibility and the split all run for real. Only the arrival of money at a bank is simulated. The payout to the beneficiary is a real call to HePaid's test server.
+  3. **No new door.** It is a command-line tool, not an endpoint. The server gained no route and no switch; whoever holds the webhook secret can already do this, which is the trust model of every signed webhook. The secret is one we generate while HePaid's console is unavailable (see ADR-035).
+  4. **Guards.** The tool refuses to run if `HEPAID_SECRET_KEY` is set and is not a test secret key. Every event it makes has an id starting `sim_`, a transaction reference starting `SIM-`, and `mode` Test. A server with a live key records and ignores such an event, and a server ignores any event whose mode is not its own. The prefix makes simulated credits recognisable in the inbox.
+  5. **Honesty about it.** The README and the demo say the deposit leg is simulated and the payout leg is real.
+- **Refused:** an admin HTTP endpoint that credits a user (it would be a way to create money in production; PRD FR-32's admin pay-in is a separate decision); skipping signature checks in test mode; writing the credit straight to the database (it would bypass the code under test).
+- **Not built:** simulating a failed or reversed payout (real ones can be provoked only on HePaid's side).

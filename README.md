@@ -75,13 +75,14 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `PAYMENT_PROVIDER` | no | `monnify` (default) or `hepaid`. Only the chosen provider's variables are required |
 | `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY` (`hp_test_sk_…`), `HEPAID_WEBHOOK_SECRET` (`whsec_…`) | with `hepaid` | HePaid. The key decides test or live; the webhook endpoint to register is `/webhooks/hepaid` |
 | `HEPAID_WEBHOOK_SECRET_PREVIOUS`, `HEPAID_WEBHOOK_TOLERANCE` | no | the old secret while rotating; how far a webhook's timestamp may be from our clock (default `5m`) |
+| `RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL` | no | how old a pending transfer must be before the sweep asks the provider, and how often it sweeps (HePaid 10s/15s, Monnify 5m/5m) |
 | `ALLOW_LIVE_PAYMENTS` | no | must be `yes` to start with a live HePaid key or a non-sandbox Monnify address |
 | `MONNIFY_BASE_URL`, `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_SOURCE_ACCOUNT` | with `monnify` | Monnify sandbox |
 | `MONNIFY_CONTRACT_CODE` | no | needed to create salary accounts; without it `/salary-account` is off |
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | no | transfer limits for approved users, in kobo: default 100000000 (₦1m) per transfer and 500000000 (₦5m) per 24 hours; `0` turns one off |
-| `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused at start-up unless Monnify is a sandbox |
+| `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused at start-up unless the payment provider is in test mode |
 | `RESEND_API_KEY`, `EMAIL_FROM`, `APP_BASE_URL` | all or none | email; without them emails wait in the outbox |
 | `ALLOWED_ORIGINS` | no | browser apps allowed to call the API, exact origins separated by commas (`https://app.example.com`); empty means no CORS headers |
 | `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | no | per-client limits: 120 a minute in general and 10 a minute for `POST /auth/*`, `POST /kyc/*` and `POST /salary-account`; `0` turns one off. `/health` and the webhook are never limited |
@@ -128,6 +129,10 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 Session cookie `paysplit_session`; bodies are JSON; amounts are integer kobo; percentages are basis points; errors are `{"error": "<code>", ...}`.
 
 ## 9. Live Deployment
+
+### Trying a salary split on HePaid's test server
+
+HePaid's test server cannot send money into a salary account, so the deposit is simulated and the payout is real: `make simulate-deposit USER_ID=<id from GET /me> AMOUNT=600000` posts a correctly signed `virtual_account.credited` event to the server (`SIMULATE_TARGET_URL`, with the same `HEPAID_WEBHOOK_SECRET`), which then credits, splits and sends the transfers through HePaid for real. It refuses a live key. See ADR-037.
 
 Render (one web service) + Neon Postgres, defined in [`render.yaml`](render.yaml); the build step runs the migrations. Step by step, including the secrets to set and the Neon pooled-host pitfall: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Free tiers sleep when idle: open `/health` a minute before a demo.
 

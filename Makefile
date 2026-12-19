@@ -3,10 +3,11 @@ export TEST_DATABASE_URL
 # make reads .env but only passes on what is exported, so name the variables
 # the live sandbox checks need.
 export MONNIFY_BASE_URL MONNIFY_API_KEY MONNIFY_SECRET_KEY MONNIFY_SOURCE_ACCOUNT MONNIFY_CONTRACT_CODE
+export SIMULATE_TARGET_URL
 export HEPAID_BASE_URL HEPAID_SECRET_KEY HEPAID_WEBHOOK_SECRET HEPAID_TEST_BANK_CODE HEPAID_TEST_ACCOUNT
 export LIVE_TRANSFER LIVE_ENQUIRY_ACCOUNT LIVE_ENQUIRY_BANK LIVE_BVN
 
-.PHONY: check-db migrate sqlc test live live-hepaid fmt-check
+.PHONY: check-db migrate sqlc test live live-hepaid simulate-deposit fmt-check
 
 check-db:
 	@test -n "$(TEST_DATABASE_URL)" || (echo "Set TEST_DATABASE_URL in .env" && exit 1)
@@ -36,3 +37,12 @@ live:
 # LIVE_TRANSFER=yes to also send a 100 naira test transfer.
 live-hepaid:
 	LIVE_SANDBOX=yes go test -count=1 -v -run 'TestLive' ./internal/platform/hepaid
+
+# Makes a salary arrive in a test server, since HePaid's test server cannot send
+# money into a salary account. Signs a virtual_account.credited event with
+# HEPAID_WEBHOOK_SECRET and posts it to SIMULATE_TARGET_URL/webhooks/hepaid.
+# USER is the user id (GET /me shows it); AMOUNT is naira; FEE is optional.
+# Refuses a live HePaid key.
+simulate-deposit:
+	@test -n "$(USER_ID)" -a -n "$(AMOUNT)" || (echo "usage: make simulate-deposit USER_ID=<user id> AMOUNT=600000 [FEE=0]" && exit 1)
+	go run ./cmd/simulate-deposit -user "$(USER_ID)" -amount "$(AMOUNT)" -fee "$(or $(FEE),0)"
