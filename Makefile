@@ -6,7 +6,7 @@ export SIMULATE_TARGET_URL
 export HEPAID_BASE_URL HEPAID_SECRET_KEY HEPAID_WEBHOOK_SECRET HEPAID_TEST_BANK_CODE HEPAID_TEST_ACCOUNT
 export LIVE_TRANSFER LIVE_ENQUIRY_ACCOUNT LIVE_ENQUIRY_BANK LIVE_BVN
 
-.PHONY: check-db migrate sqlc test live-hepaid simulate-deposit fmt-check
+.PHONY: check-db migrate sqlc test live-hepaid simulate-deposit secret-scan fmt-check
 
 check-db:
 	@test -n "$(TEST_DATABASE_URL)" || (echo "Set TEST_DATABASE_URL in .env" && exit 1)
@@ -24,6 +24,10 @@ fmt-check:
 test: check-db
 	go vet ./...
 	go test -count=1 -timeout 30m ./...
+
+# Refuses to pass if a secret looks committed. CI runs this on every push.
+secret-scan:
+	@bash scripts/secret-scan.sh
 
 # Calls the real HePaid TEST server with the key in .env and logs what it answers.
 # Needs HEPAID_BASE_URL and HEPAID_SECRET_KEY (hp_test_sk_...); refuses a live key.

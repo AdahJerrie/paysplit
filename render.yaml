@@ -43,11 +43,12 @@ services:
         sync: false
       - key: BYTID_BASE_URL
         value: https://api.bytid.com/v1
-      # Sandbox demo only: lets a user skip the liveness check. The app refuses
-      # to start with this on unless HEPAID_SECRET_KEY is a test key.
-      # Delete this variable before using real providers.
-      - key: KYC_SANDBOX_APPROVE
-        value: "true"
+      # KYC_SANDBOX_APPROVE is deliberately absent. It lets a user skip the
+      # liveness check, and the app refuses to start with it on unless
+      # HEPAID_SECRET_KEY is a test key. Set it by hand in the Render dashboard
+      # for a sandbox demo, and delete it afterwards; it must never be in the
+      # blueprint, where it would come back on the next deploy.
+
       # Email: set all three or none.
       - key: RESEND_API_KEY
         sync: false

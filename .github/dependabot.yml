@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Go dependencies. A payment service must not sit on a known-vulnerable
+  # library, and govulncheck in CI only reports: this opens the pull request.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+
+  # The actions in .github/workflows run with access to the repository, so they
+  # are a dependency like any other.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

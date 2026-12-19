@@ -47,3 +47,35 @@ jobs:
 
       - name: Test (race detector)
         run: go test -race -count=1 ./...
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Every dependency still hashes to what go.sum recorded.
+      - name: Verify module checksums
+        run: go mod verify
+
+      # Known vulnerabilities in the dependencies we actually call.
+      - name: Vulnerability check
+        uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+          go-package: ./...
+
+      - name: Secret scan
+        run: make secret-scan
+
+      # Not blocking yet: gosec has not been triaged against this code, and a
+      # new release of it must not turn an unrelated push red. Read its findings
+      # in the job log, fix or annotate them, then delete continue-on-error.
+      - name: Static security analysis (gosec, advisory)
+        continue-on-error: true
+        uses: securego/gosec@master
+        with:
+          args: ./...
