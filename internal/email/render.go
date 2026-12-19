@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"paysplit/internal/money"
+	"paysplit/internal/secret"
 )
 
 // Render builds the subject and plain-text body for a job. Plain text only:
@@ -77,8 +78,30 @@ func Render(j Job, r Recipient, baseURL string) (subject, text string, err error
 		return "A split was skipped", body(
 			"One of your rules needed "+want+" but only "+have+" was left, so it was skipped.",
 			"Your other rules ran as usual."), nil
+	case "beneficiary_changed":
+		bank, err := textField(j, "bank")
+		if err != nil {
+			return "", "", err
+		}
+		last4, err := textField(j, "account_last4")
+		if err != nil {
+			return "", "", err
+		}
+		return "A beneficiary's bank details changed", body(
+			"The bank details of one of your beneficiaries were just changed to "+bank+" "+secret.Mask(last4)+".",
+			"Any future split to that beneficiary will go to the new account.",
+			"If this was not you, sign in and change it back, then reset your password."), nil
 	}
 	return "", "", ErrUnknownTemplate
+}
+
+// textField reads a one-line string from the job's data.
+func textField(j Job, key string) (string, error) {
+	s, _ := j.Data[key].(string)
+	if s = oneLine(s); s == "" {
+		return "", ErrBadJob
+	}
+	return s, nil
 }
 
 // tokenLink builds the link for a one-time token. The token goes in the query
