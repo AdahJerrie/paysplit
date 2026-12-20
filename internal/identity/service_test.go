@@ -562,3 +562,96 @@ func TestNoSealerMeansNoTokenEmail(t *testing.T) {
 		t.Fatal("registration queued a token email without a Sealer")
 	}
 }
+
+// passwordProblem is what a validation error says about the password field.
+func passwordProblem(t *testing.T, err error) string {
+	t.Helper()
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) {
+		return ""
+	}
+	return ve.Fields["password"]
+}
+
+// breachFake answers for one password, or fails.
+type breachFake struct {
+	breached string
+	err      error
+	calls    int
+	saw      []string
+}
+
+func (b *breachFake) Breached(_ context.Context, password string) (bool, error) {
+	b.calls++
+	b.saw = append(b.saw, password)
+	if b.err != nil {
+		return false, b.err
+	}
+	return password == b.breached, nil
+}
+
+// A password exposed in somebody else's breach is what makes credential
+// stuffing work, and the per-client attempt limits cannot see it.
+func TestABreachedPasswordIsRefusedOnRegistrationAndReset(t *testing.T) {
+	r := newRig(t)
+	const leaked = "sunshine farm 24"
+	breaches := &breachFake{breached: leaked}
+	r.svc.Breaches = breaches
+
+	in := identity.RegisterInput{FirstName: "Ada", LastName: "Obi", Email: "a@example.com", Password: leaked, ConfirmPassword: leaked}
+	err := r.svc.Register(r.ctx, in)
+	if !strings.Contains(passwordProblem(t, err), "data breach") {
+		t.Fatalf("a breached password was accepted: %v", err)
+	}
+	if len(r.st.Users()) != 0 {
+		t.Fatal("the account was created anyway")
+	}
+
+	// A password nobody has breached goes through.
+	in.Password, in.ConfirmPassword = pw, pw
+	must(t, r.svc.Register(r.ctx, in))
+
+	// The same refusal on a reset, where there is no name to check against.
+	r.verified("b@example.com")
+	must(t, r.svc.RequestPasswordReset(r.ctx, "b@example.com"))
+	token := r.lastToken(identity.TemplateResetPassword)
+	if err := r.svc.ResetPassword(r.ctx, token, leaked, leaked); !strings.Contains(passwordProblem(t, err), "data breach") {
+		t.Fatalf("a breached password was accepted on reset: %v", err)
+	}
+	// The token survives a refused attempt, so the user can try again.
+	must(t, r.svc.ResetPassword(r.ctx, token, "zebra 7 kettle", "zebra 7 kettle"))
+}
+
+// Someone else's outage must not stop people signing up or recovering their
+// accounts: the check is one control among several, so it fails open and says
+// so in the log.
+func TestABreachCheckThatCannotAnswerLetsThePasswordThrough(t *testing.T) {
+	r := newRig(t)
+	var logged []error
+	r.svc.Breaches = &breachFake{err: errors.New("hibp: request failed")}
+	r.svc.BreachLog = func(err error) { logged = append(logged, err) }
+
+	in := identity.RegisterInput{FirstName: "Ada", LastName: "Obi", Email: "a@example.com", Password: pw, ConfirmPassword: pw}
+	must(t, r.svc.Register(r.ctx, in))
+	if len(logged) != 1 {
+		t.Fatalf("%d failures were logged, want 1", len(logged))
+	}
+}
+
+// A password refused for its shape is never sent anywhere: there is no point,
+// and it keeps a doomed registration off the network.
+func TestAPasswordRefusedForItsShapeIsNotSentToBeChecked(t *testing.T) {
+	r := newRig(t)
+	breaches := &breachFake{}
+	r.svc.Breaches = breaches
+	// Too short, too few characters, in order, and the owner's own surname.
+	for _, bad := range []string{"short1", "aaaaaaaaaa1", "x9abcdefgh", "Adah-2026-xy"} {
+		in := identity.RegisterInput{FirstName: "Jerrie", LastName: "Adah", Email: "a@example.com", Password: bad, ConfirmPassword: bad}
+		if err := r.svc.Register(r.ctx, in); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if breaches.calls != 0 {
+		t.Fatalf("%d checks were made: %v", breaches.calls, breaches.saw)
+	}
+}

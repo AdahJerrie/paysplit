@@ -40,18 +40,57 @@ func TestPasswordProblem(t *testing.T) {
 		ok       bool
 	}{
 		{"good", "correct horse 9 battery", true},
-		{"exactly minimum", "abcdefghi1", true},
-		{"one short", "abcdefgh1", false},
+		// These two check the length boundary, so the samples avoid the
+		// repetition and in-order rules that would refuse them for other reasons.
+		{"exactly minimum", "zebra7kett", true},
+		{"one short", "zebra7ket", false},
 		{"no digit", "abcdefghijkl", false},
 		{"no letter", "1234567890123", false},
 		{"empty", "", false},
 		{"unicode letters count", "pässwörd12", true},
-		{"max length", strings.Repeat("a", 127) + "1", true},
-		{"over max length", strings.Repeat("a", 128) + "1", false},
+		{"max length", strings.Repeat("abcde9", 21) + "x", true},
+		{"over max length", strings.Repeat("abcde9", 21) + "xyz", false},
 	}
 	for _, tc := range tests {
 		if got := identity.PasswordProblem(tc.pw) == ""; got != tc.ok {
 			t.Errorf("%s: acceptable=%v, want %v (%q)", tc.name, got, tc.ok, identity.PasswordProblem(tc.pw))
+		}
+	}
+}
+
+// The two shapes that pass every length and variety rule and are guessed
+// first. They are the floor under the breach check, which needs the network.
+func TestPasswordProblemRefusesRepetitionAndSequences(t *testing.T) {
+	// A trailing character must not rescue any of these.
+	for _, p := range []string{
+		"aaaaaaaaaa1", "1111111111", "aaaaaaaaab1", "abababab12",
+		"0123456789", "9876543210", "abcdefghij1", "x9abcdefgh", "zz987654zz",
+	} {
+		if got := identity.PasswordProblem(p); got == "" {
+			t.Errorf("%q was accepted", p)
+		}
+	}
+	for _, p := range []string{"correct horse 9 battery", "zebra7kettle", "Lagos-Rain-42"} {
+		if got := identity.PasswordProblem(p); got != "" {
+			t.Errorf("%q was refused: %s", p, got)
+		}
+	}
+}
+
+// A password holding its owner's own name or the front of their email address
+// is what anybody who knows them tries first, and no length rule sees it.
+func TestPersonalPasswordProblem(t *testing.T) {
+	const first, last, email = "Ada", "Okonkwo", "ada.okonkwo@example.com"
+	for _, p := range []string{"okonkwo1234", "OKONKWO-2026", "x ada.okonkwo 9", "paysplit2026"} {
+		if got := identity.PersonalPasswordProblem(p, first, last, email); got == "" {
+			t.Errorf("%q was accepted", p)
+		}
+	}
+	// "Ada" is three characters, which turns up inside ordinary words, and the
+	// domain is not the person.
+	for _, p := range []string{"adamant river 7", "example9things", "correct horse 9 battery"} {
+		if got := identity.PersonalPasswordProblem(p, first, last, email); got != "" {
+			t.Errorf("%q was refused: %s", p, got)
 		}
 	}
 }

@@ -237,5 +237,85 @@ func PasswordProblem(p string) string {
 	if !letter || !digit {
 		return "must contain at least one letter and one number"
 	}
+	// An offline floor under the breach check, which needs the network. Both
+	// of these pass every length and variety rule and are guessed early.
+	if distinctRunes(p) < minDistinct {
+		return fmt.Sprintf("must use at least %d different characters", minDistinct)
+	}
+	if hasRun(p, maxRun) {
+		return fmt.Sprintf("must not contain %d or more characters in order", maxRun)
+	}
 	return ""
+}
+
+const (
+	// minDistinct refuses "aaaaaaaaaa1" and "abababab12" without naming
+	// patterns: a password built from two or three characters is weak however
+	// they are arranged.
+	minDistinct = 5
+	// maxRun refuses a password holding "abcdef" or "987654". Shorter runs
+	// turn up inside ordinary passwords.
+	maxRun = 6
+)
+
+func distinctRunes(p string) int {
+	seen := map[rune]struct{}{}
+	for _, r := range p {
+		seen[r] = struct{}{}
+	}
+	return len(seen)
+}
+
+// hasRun reports whether p holds n or more characters each one step up or one
+// step down from the last.
+func hasRun(p string, n int) bool {
+	r := []rune(p)
+	up, down := 1, 1
+	for i := 1; i < len(r); i++ {
+		switch {
+		case r[i] == r[i-1]+1:
+			up, down = up+1, 1
+		case r[i] == r[i-1]-1:
+			up, down = 1, down+1
+		default:
+			up, down = 1, 1
+		}
+		if up >= n || down >= n {
+			return true
+		}
+	}
+	return false
+}
+
+// PersonalPasswordProblem returns why a password must not be used by this
+// particular person, or "". A password that holds the owner's own name or the
+// front of their email address is the first thing anybody who knows them
+// tries, and no length rule catches it.
+func PersonalPasswordProblem(password string, personal ...string) string {
+	lower := strings.ToLower(password)
+	for _, v := range personal {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if i := strings.IndexByte(v, '@'); i > 0 {
+			v = v[:i]
+		}
+		// Short words appear inside ordinary passwords by chance.
+		if len([]rune(v)) >= 4 && strings.Contains(lower, v) {
+			return "must not contain your name or email address"
+		}
+	}
+	if strings.Contains(lower, "paysplit") {
+		return "must not contain the name of this service"
+	}
+	return ""
+}
+
+// Breaches says whether a password is known to have been exposed in a data
+// breach somewhere else. Reusing such a password is what makes credential
+// stuffing work, and no rule about length or variety can see it.
+//
+// It is consulted over the network, so it is best effort: the service lets a
+// registration or a reset through when the answer cannot be had, rather than
+// turning somebody else's outage into one of its own.
+type Breaches interface {
+	Breached(ctx context.Context, password string) (bool, error)
 }

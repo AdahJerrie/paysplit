@@ -52,6 +52,12 @@ type Service struct {
 	Config Config
 	// Rand is the source of tokens; crypto/rand when nil.
 	Rand io.Reader
+	// Breaches rejects a password known to have been exposed elsewhere. The
+	// check is skipped when it is nil, and when it cannot answer.
+	Breaches Breaches
+	// BreachLog is told when a breach check could not be made, so an outage
+	// that quietly weakens registration is visible. Ignored when nil.
+	BreachLog func(error)
 
 	dummyOnce sync.Once
 	dummyHash string
@@ -83,6 +89,12 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 		return err
 	}
 	if err := s.allow(ctx, attemptKey(ctx, "register", email), registerLimit, registerWindow); err != nil {
+		return err
+	}
+	// After the limit, so registration cannot be used to make this call at
+	// will, and before the email is looked at, so it leaks nothing about who
+	// already has an account.
+	if err := s.refuseIfBreached(ctx, in.Password); err != nil {
 		return err
 	}
 	// Hashed even when the email is taken, so the two cases take the same time.
@@ -295,6 +307,12 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, confirm st
 	if f := passwordFields(password, confirm); len(f) > 0 {
 		return &ValidationError{Fields: f}
 	}
+	// The personal check registration makes is not repeated here: a reset
+	// carries a token, not a person, and looking the person up to validate it
+	// would mean reading them before the token has been consumed.
+	if err := s.refuseIfBreached(ctx, password); err != nil {
+		return err
+	}
 	hash, err := s.Hasher.Hash(password)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
@@ -435,10 +453,39 @@ func validateRegistration(in RegisterInput) (string, error) {
 	for k, v := range passwordFields(in.Password, in.ConfirmPassword) {
 		f[k] = v
 	}
+	if _, already := f["password"]; !already {
+		if p := PersonalPasswordProblem(in.Password, in.FirstName, in.LastName, in.Email); p != "" {
+			f["password"] = p
+		}
+	}
 	if len(f) > 0 {
 		return "", &ValidationError{Fields: f}
 	}
 	return email, nil
+}
+
+// refuseIfBreached fails with a validation error when the password is known to
+// have been exposed in a breach elsewhere. A check that cannot be made lets the
+// password through: this is one control among several, and an outage at
+// somebody else's service must not stop people signing up or recovering their
+// accounts. The password never goes into an error or a log.
+func (s *Service) refuseIfBreached(ctx context.Context, password string) error {
+	if s.Breaches == nil {
+		return nil
+	}
+	breached, err := s.Breaches.Breached(ctx, password)
+	if err != nil {
+		if s.BreachLog != nil {
+			s.BreachLog(err)
+		}
+		return nil
+	}
+	if !breached {
+		return nil
+	}
+	return &ValidationError{Fields: map[string]string{
+		"password": "has appeared in a data breach, choose one you have not used anywhere else",
+	}}
 }
 
 func passwordFields(password, confirm string) map[string]string {
