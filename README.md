@@ -76,6 +76,8 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `HEPAID_WEBHOOK_SECRET_PREVIOUS`, `HEPAID_WEBHOOK_TOLERANCE` | no | the old secret while rotating; how far a webhook's timestamp may be from our clock (default `5m`) |
 | `RECONCILE_MIN_AGE`, `RECONCILE_INTERVAL` | no | how old a pending transfer must be before the sweep asks the provider, and how often it sweeps (default 10s/15s) |
 | `ALLOW_LIVE_PAYMENTS` | no | must be `yes` to start with a live HePaid key |
+| `PASSWORD_BREACH_CHECK` | no | `on` (default) asks Have I Been Pwned whether a password has been exposed elsewhere; `off` turns it off |
+| `HIBP_BASE_URL` | no | overrides the range API, for tests |
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | no | transfer limits for approved users, in kobo: default 100000000 (₦1m) per transfer and 500000000 (₦5m) per 24 hours; `0` turns one off |
@@ -154,7 +156,7 @@ CI runs the format check, `go vet` and `go test -race` on every push and pull re
 - **Pure logic** (money, allocation, validation): table-driven tests, including the ₦600,000 split and shortfall cases.
 - **Database behaviour** (balance trigger, unique constraints, inbox and outbox idempotency, concurrency, insert-only history): integration tests on real Postgres.
 - **HTTP:** handler tests for cookies, ownership, KYC refusals, error mapping, strict bodies, security headers, and that nothing from a request reaches the log.
-- **Adapters:** HePaid, Bytid and Resend against local fake servers (including error classification and "no personal data in errors").
+- **Adapters:** HePaid, Bytid, Have I Been Pwned and Resend against local fake servers (including error classification and "no personal data in errors").
 - **CI** (GitHub Actions) runs everything on Postgres 16 for every push, plus `go mod verify`, `govulncheck` and a secret scan (`make secret-scan`). Dependabot opens weekly dependency pull requests.
 
 **Live sandbox proof.** `make live-hepaid` calls the real HePaid test server with the key in `.env` (name enquiry, a salary account, and with `LIVE_TRANSFER=yes` a ₦100 test transfer) and logs what HePaid answered. It refuses a live key. Everything else in the suite uses fakes, so these tests are the only ones that show what HePaid really does; the output is kept in `docs/SANDBOX_PROOF.md` once run.
@@ -185,3 +187,4 @@ Honest status, so nothing surprises you:
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - Security basics: argon2id passwords, hashed server-side sessions (every one revoked on a password reset), signature-checked webhooks, ownership answers 404 (same as missing) and is audited, AES-256-GCM field encryption bound to the row, no secrets in the repo, no personal data in logs or audit metadata. Every answer carries `nosniff`, `no-store`, a frame-deny and a `default-src 'none'` policy, and HSTS over https (without `includeSubDomains`, so no subdomain is pinned for a year). Sign-in and password-reset attempts are counted per email address **and** per client, so knowing someone's address is not enough to lock them out (this needs `TRUST_PROXY_HOPS` set behind a proxy, as the rate limits do). The database refuses to overdraw an account it holds for a person, or to add postings to a journal that was already committed. Changing a beneficiary's bank details emails the owner, queued in the same transaction as the change. A test drives the endpoints with a password, a session cookie, an account number and a BVN and asserts none of them reaches the log.
 - **Guessing a password** is slowed per client, not capped per account: the alternative is letting anybody lock an account by guessing at it. A spread-out attack is met by argon2id's cost, the per-client limit at the edge, and the audit trail, which records every failed sign-in. Alerting on a burst is not built (ADR-039).
+- **A password must not already be breached.** Registration and password reset ask Have I Been Pwned, sending only the first five characters of the password's SHA-1 and comparing the rest here (ADR-042). A password also has to use at least five different characters, must not hold six or more characters in order, and at registration must not contain the owner's own name or the front of their email address. The check fails open, so an outage there does not stop anybody signing up.

@@ -137,7 +137,10 @@ paths:
       summary: Create an account
       operationId: post_auth_register
       description: Always answers 202 for a valid request, so it does not reveal which emails exist. Passwords need
-        10 to 128 characters with a letter and a number.
+        10 to 128 characters with a letter and a number, at least five different characters, no run of six or more
+        characters in order, nothing holding the owner's own name or the front of their email address, and must not
+        appear in the Have I Been Pwned breach corpus. A refusal comes back as validation_failed with the reason on
+        the password field.
       security: []
       requestBody:
         required: true

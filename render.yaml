@@ -49,6 +49,13 @@ services:
       # for a sandbox demo, and delete it afterwards; it must never be in the
       # blueprint, where it would come back on the next deploy.
 
+      # Password safety: asks Have I Been Pwned whether a password has been
+      # exposed elsewhere. No key or account is needed, and only the first five
+      # characters of the password's SHA-1 are sent. Off would accept passwords
+      # known to be in breach lists.
+      - key: PASSWORD_BREACH_CHECK
+        value: "on"
+
       # Email: set all three or none.
       - key: RESEND_API_KEY
         sync: false
