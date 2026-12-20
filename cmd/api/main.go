@@ -32,6 +32,7 @@ import (
 	"paysplit/internal/notifications"
 	"paysplit/internal/platform/auth"
 	"paysplit/internal/platform/bytid"
+	"paysplit/internal/platform/hibp"
 	"paysplit/internal/platform/postgres"
 	"paysplit/internal/platform/resend"
 	"paysplit/internal/profile"
@@ -143,6 +144,16 @@ func run(log *slog.Logger) error {
 
 	idStore := postgres.NewIdentityStore(pool)
 	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
+	if cfg.PasswordBreachCheck {
+		breaches, err := hibp.New(cfg.HIBPBaseURL, nil)
+		if err != nil {
+			return err
+		}
+		idSvc.Breaches = breaches
+		// An outage there quietly weakens registration, so it is logged rather
+		// than passed over.
+		idSvc.BreachLog = func(err error) { log.Warn("password breach check unavailable", "error", err.Error()) }
+	}
 	auditor := access.StoreAuditor{Store: idStore}
 	catSvc := &catalog.Service{
 		Store: postgres.NewCatalogStore(pool), Cipher: cipher, Names: rl.Names,

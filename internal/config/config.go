@@ -53,6 +53,12 @@ type Config struct {
 	BytidAPIKey       string
 	KYCSandboxApprove bool
 
+	// PasswordBreachCheck asks Have I Been Pwned whether a password has been
+	// exposed elsewhere, before accepting it. On unless PASSWORD_BREACH_CHECK
+	// is off. HIBPBaseURL overrides the public range API, for tests.
+	PasswordBreachCheck bool
+	HIBPBaseURL         string
+
 	// Verified-tier transfer limits, in kobo: the most one beneficiary transfer
 	// may send, and the most one user's beneficiary transfers may send in 24
 	// hours. 0 turns a limit off. Defaults: ₦1,000,000 and ₦5,000,000.
@@ -137,6 +143,20 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	default:
 		problems = append(problems, "KYC_SANDBOX_APPROVE must be true or false")
+	}
+	c.PasswordBreachCheck = true
+	switch strings.ToLower(clean(getenv("PASSWORD_BREACH_CHECK"))) {
+	case "", "on", "true", "1":
+	case "off", "false", "0":
+		c.PasswordBreachCheck = false
+	default:
+		problems = append(problems, "PASSWORD_BREACH_CHECK must be on or off")
+	}
+	c.HIBPBaseURL = strings.TrimRight(clean(getenv("HIBP_BASE_URL")), "/")
+	if c.HIBPBaseURL != "" {
+		if u, err := url.Parse(c.HIBPBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			problems = append(problems, "HIBP_BASE_URL must be an http(s) URL")
+		}
 	}
 	limit := func(name string, def int64) int64 {
 		raw := clean(getenv(name))

@@ -292,3 +292,21 @@ func TestALiveKeyNeedsAnExplicitYes(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+func TestThePasswordBreachCheckIsOnUnlessTurnedOff(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || !c.PasswordBreachCheck || c.HIBPBaseURL != "" {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	for _, v := range []string{"off", "false", "0"} {
+		if c, err := config.Load(env(map[string]string{"PASSWORD_BREACH_CHECK": v})); err != nil || c.PasswordBreachCheck {
+			t.Errorf("%q: %+v %v", v, c, err)
+		}
+	}
+	if _, err := config.Load(env(map[string]string{"PASSWORD_BREACH_CHECK": "maybe"})); err == nil || !strings.Contains(err.Error(), "PASSWORD_BREACH_CHECK") {
+		t.Errorf("junk accepted: %v", err)
+	}
+	if _, err := config.Load(env(map[string]string{"HIBP_BASE_URL": "pwnedpasswords.com"})); err == nil || !strings.Contains(err.Error(), "HIBP_BASE_URL") {
+		t.Errorf("a base url without a scheme was accepted: %v", err)
+	}
+}
