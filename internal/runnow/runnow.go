@@ -4,12 +4,21 @@
 // named credit. The split itself is the normal split service, recorded as
 // manual; its unique execution per credit is what stops a double run.
 //
+// A preview carries a plan hash, and a confirm must send it back. The hash
+// covers the source, the amount and every planned line, so a rule that was
+// edited, paused or activated between the two calls is refused instead of
+// splitting differently from what the user reviewed (ErrPlanChanged).
+//
 // No database or HTTP code lives here.
 package runnow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"paysplit/internal/access"
@@ -30,6 +39,10 @@ var (
 	// ErrBalanceChanged means the salary balance is no longer the amount the
 	// user reviewed. Nothing was recorded.
 	ErrBalanceChanged = errors.New("salary balance changed since it was reviewed")
+	// ErrPlanChanged means what confirming would do is no longer what the
+	// user reviewed (a rule changed, or the hash is missing or not theirs).
+	// Nothing was recorded.
+	ErrPlanChanged = errors.New("split plan changed since it was reviewed")
 )
 
 // SourceCredit and SourceBalance say what a preview or an outcome splits: one
@@ -90,6 +103,8 @@ type Preview struct {
 	Allocated money.Kobo
 	Remainder money.Kobo
 	Status    string
+	// PlanHash fingerprints this plan. Confirm must send it back.
+	PlanHash string
 }
 
 // Outcome is what confirming recorded.
@@ -122,6 +137,23 @@ func (s *Service) oldest(ctx context.Context, p identity.Principal, id string) (
 		}
 	}
 	return Credit{}, ErrNothingToSplit
+}
+
+// hashPlan fingerprints a plan: the source, the credit (empty for a balance
+// run), the amount, and for every line the rule, destination, priority and
+// the amounts and status the engine gave it. Names and labels are left out on
+// purpose, because renaming a rule does not change what is paid. It is not a
+// secret and not a signature: it only has to differ when the plan differs.
+// Transfer limits are not part of it; the preview does not apply them.
+func hashPlan(source, creditID string, amount money.Kobo, res allocation.Result) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "runnow-plan-v1|%s|%s|%d|%d|%s", source, creditID, amount, res.Remainder, res.Status)
+	for _, l := range res.Lines {
+		fmt.Fprintf(&b, "\n%s|%s|%s|%d|%d|%d|%d|%s|%s", l.Rule.ID, l.Rule.DestinationType, l.Rule.DestinationID,
+			l.Rule.Priority, l.Requested, l.Allocated, l.Available, l.Status, l.Reason)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
 }
 
 func planLines(res allocation.Result) []Line {
@@ -170,12 +202,16 @@ func (s *Service) Preview(ctx context.Context, p identity.Principal) (Preview, e
 		return Preview{}, err
 	}
 	return Preview{Source: source, CreditID: c.ID, Amount: c.Amount, SettledAt: c.SettledAt, Lines: planLines(res),
-		Allocated: res.Allocated, Remainder: res.Remainder, Status: string(res.Status)}, nil
+		Allocated: res.Allocated, Remainder: res.Remainder, Status: string(res.Status),
+		PlanHash: hashPlan(source, c.ID, c.Amount, res)}, nil
 }
 
 // Confirm splits the named credit now. The credit must be the user's and
 // still unsplit; a second confirm finds nothing (or hits the unique execution).
-func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID string) (Outcome, error) {
+// plan is the hash from the preview; if the plan the current rules give is not
+// that one, nothing is recorded and ErrPlanChanged is returned. The rules that
+// were hashed are the rules handed to the split, so they cannot differ.
+func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID, plan string) (Outcome, error) {
 	if err := s.Gate.RequireDisbursement(ctx, p, access.RunNow); err != nil {
 		return Outcome{}, err
 	}
@@ -192,6 +228,13 @@ func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID st
 	}
 	if len(rules) == 0 {
 		return Outcome{}, ErrNoRules
+	}
+	reviewed, err := allocation.Execute(c.Amount, rules)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if plan == "" || hashPlan(SourceCredit, c.ID, c.Amount, reviewed) != plan {
+		return Outcome{}, ErrPlanChanged
 	}
 	res, err := s.Splitter.Execute(ctx, c.ID, rules, split.TriggerManual)
 	if errors.Is(err, split.ErrAlreadyExecuted) {
@@ -213,8 +256,8 @@ func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID st
 // ConfirmBalance splits the money in the salary account, but only if it is
 // still the amount the user reviewed in the preview. If it is not (another run,
 // a new salary, a transfer coming back) nothing is recorded and the user is
-// asked to review again.
-func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (Outcome, error) {
+// asked to review again. plan is the preview's hash, checked as in Confirm.
+func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo, plan string) (Outcome, error) {
 	if err := s.Gate.RequireDisbursement(ctx, p, access.RunNow); err != nil {
 		return Outcome{}, err
 	}
@@ -227,6 +270,13 @@ func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expe
 	}
 	if len(rules) == 0 {
 		return Outcome{}, ErrNoRules
+	}
+	reviewed, err := allocation.Execute(expected, rules)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if plan == "" || hashPlan(SourceBalance, "", expected, reviewed) != plan {
+		return Outcome{}, ErrPlanChanged
 	}
 	res, err := s.Splitter.ExecuteBalance(ctx, p.UserID, expected, rules)
 	switch {
