@@ -30,10 +30,6 @@ var (
 	// ErrBalanceChanged means the salary balance is no longer the amount the
 	// user reviewed. Nothing was recorded.
 	ErrBalanceChanged = errors.New("salary balance changed since it was reviewed")
-	// ErrPlanChanged means the plan the user reviewed is no longer the plan
-	// that would run: a rule or the amount changed after the preview. Nothing
-	// was recorded.
-	ErrPlanChanged = errors.New("split plan changed since it was reviewed")
 )
 
 // SourceCredit and SourceBalance say what a preview or an outcome splits: one
@@ -86,11 +82,8 @@ type Line struct {
 type Preview struct {
 	// Source is SourceCredit or SourceBalance. For a balance run CreditID is
 	// empty and Amount is the salary balance to be split.
-	Source   string
-	CreditID string
-	// PlanID fingerprints this plan (see PlanID). Send it back on confirm to
-	// have the split refused if the plan has changed meanwhile.
-	PlanID    string
+	Source    string
+	CreditID  string
 	Amount    money.Kobo
 	SettledAt time.Time
 	Lines     []Line
@@ -176,15 +169,13 @@ func (s *Service) Preview(ctx context.Context, p identity.Principal) (Preview, e
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Source: source, CreditID: c.ID, PlanID: PlanID(source, c.ID, c.Amount, rules), Amount: c.Amount, SettledAt: c.SettledAt, Lines: planLines(res),
+	return Preview{Source: source, CreditID: c.ID, Amount: c.Amount, SettledAt: c.SettledAt, Lines: planLines(res),
 		Allocated: res.Allocated, Remainder: res.Remainder, Status: string(res.Status)}, nil
 }
 
 // Confirm splits the named credit now. The credit must be the user's and
 // still unsplit; a second confirm finds nothing (or hits the unique execution).
-// A non-empty planID must match the plan as it stands now, else ErrPlanChanged
-// and nothing is recorded. The rules checked are the rules split with.
-func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID, planID string) (Outcome, error) {
+func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID string) (Outcome, error) {
 	if err := s.Gate.RequireDisbursement(ctx, p, access.RunNow); err != nil {
 		return Outcome{}, err
 	}
@@ -201,9 +192,6 @@ func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID, p
 	}
 	if len(rules) == 0 {
 		return Outcome{}, ErrNoRules
-	}
-	if planID != "" && planID != PlanID(SourceCredit, c.ID, c.Amount, rules) {
-		return Outcome{}, ErrPlanChanged
 	}
 	res, err := s.Splitter.Execute(ctx, c.ID, rules, split.TriggerManual)
 	if errors.Is(err, split.ErrAlreadyExecuted) {
@@ -225,9 +213,8 @@ func (s *Service) Confirm(ctx context.Context, p identity.Principal, creditID, p
 // ConfirmBalance splits the money in the salary account, but only if it is
 // still the amount the user reviewed in the preview. If it is not (another run,
 // a new salary, a transfer coming back) nothing is recorded and the user is
-// asked to review again. A non-empty planID must also match the plan as it
-// stands now (see Confirm).
-func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo, planID string) (Outcome, error) {
+// asked to review again.
+func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (Outcome, error) {
 	if err := s.Gate.RequireDisbursement(ctx, p, access.RunNow); err != nil {
 		return Outcome{}, err
 	}
@@ -240,9 +227,6 @@ func (s *Service) ConfirmBalance(ctx context.Context, p identity.Principal, expe
 	}
 	if len(rules) == 0 {
 		return Outcome{}, ErrNoRules
-	}
-	if planID != "" && planID != PlanID(SourceBalance, "", expected, rules) {
-		return Outcome{}, ErrPlanChanged
 	}
 	res, err := s.Splitter.ExecuteBalance(ctx, p.UserID, expected, rules)
 	switch {

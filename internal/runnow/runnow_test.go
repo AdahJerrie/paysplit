@@ -118,7 +118,7 @@ func TestConfirmSplitsTheNamedCreditAsManualAndAudits(t *testing.T) {
 	s, _, _, sp := rig()
 	sk := &sink{}
 	s.Audit = audit.Recorder{Sink: sk}
-	o, err := s.Confirm(context.Background(), user, "c-new", "")
+	o, err := s.Confirm(context.Background(), user, "c-new")
 	if err != nil || o.ExecutionID != "e1" || o.CreditID != "c-new" || o.Remainder != 40_000_000 {
 		t.Fatalf("%+v %v", o, err)
 	}
@@ -153,7 +153,7 @@ func TestConfirmRefusals(t *testing.T) {
 			tc.setup(s, g, c, sp)
 			sk := &sink{}
 			s.Audit = audit.Recorder{Sink: sk}
-			if _, err := s.Confirm(context.Background(), user, tc.id, ""); !errors.Is(err, tc.want) {
+			if _, err := s.Confirm(context.Background(), user, tc.id); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v want %v", err, tc.want)
 			}
 			if len(sk.actions) != 0 {
@@ -216,7 +216,7 @@ func TestConfirmBalanceSplitsOnlyTheReviewedAmount(t *testing.T) {
 	svc, g, _, sp := rig()
 	sk := &sink{}
 	svc.Audit = audit.Recorder{Sink: sk}
-	out, err := svc.ConfirmBalance(context.Background(), user, 40_000_000, "")
+	out, err := svc.ConfirmBalance(context.Background(), user, 40_000_000)
 	if err != nil || out.Source != runnow.SourceBalance || sp.gotExpect != 40_000_000 || sp.balCalls != 1 {
 		t.Fatalf("%+v %v expect %d calls %d", out, err, sp.gotExpect, sp.balCalls)
 	}
@@ -240,82 +240,16 @@ func TestConfirmBalanceErrorsMap(t *testing.T) {
 		svc, _, _, sp := rig()
 		svc.Audit = audit.Recorder{Sink: &sink{}}
 		sp.balErr = tc.in
-		if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000, ""); !errors.Is(err, tc.want) {
+		if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got %v", name, err)
 		}
 	}
 	svc, g, _, sp := rig()
-	if _, err := svc.ConfirmBalance(context.Background(), user, 0, ""); !errors.Is(err, runnow.ErrNothingToSplit) || sp.balCalls != 0 {
+	if _, err := svc.ConfirmBalance(context.Background(), user, 0); !errors.Is(err, runnow.ErrNothingToSplit) || sp.balCalls != 0 {
 		t.Fatalf("zero amount: %v calls %d", err, sp.balCalls)
 	}
 	g.err = errors.New("not approved")
-	if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000, ""); err == nil || sp.balCalls != 0 {
+	if _, err := svc.ConfirmBalance(context.Background(), user, 40_000_000); err == nil || sp.balCalls != 0 {
 		t.Fatalf("gate must stop it: %v calls %d", err, sp.balCalls)
-	}
-}
-
-func TestPreviewCarriesAPlanIDAndConfirmAcceptsIt(t *testing.T) {
-	s, _, _, sp := rig()
-	s.Audit = audit.Recorder{Sink: &sink{}}
-	pv, err := s.Preview(context.Background(), user)
-	if err != nil || pv.PlanID == "" {
-		t.Fatalf("%+v %v", pv, err)
-	}
-	if _, err := s.Confirm(context.Background(), user, pv.CreditID, pv.PlanID); err != nil || sp.calls != 1 {
-		t.Fatalf("an unchanged plan must run: %v calls %d", err, sp.calls)
-	}
-}
-
-func TestConfirmRefusesAChangedPlanAndRecordsNothing(t *testing.T) {
-	s, _, _, sp := rig()
-	s.Audit = audit.Recorder{Sink: &sink{}}
-	pv, err := s.Preview(context.Background(), user)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each change below is something a user (or a second tab) can do between
-	// the preview and the confirm.
-	edits := map[string][]allocation.Rule{
-		"amount edited":     {rule("Rent", 1, 20_000_000), rule("Big", 2, 90_000_000)},
-		"rule switched off": {rule("Rent", 1, 10_000_000)},
-		"rule added":        {rule("Rent", 1, 10_000_000), rule("Big", 2, 90_000_000), rule("New", 3, 1)},
-		"priority swapped":  {rule("Rent", 2, 10_000_000), rule("Big", 1, 90_000_000)},
-		"percentage for fixed": {{ID: "Rent", Name: "Rent", DestinationType: allocation.DestinationWallet, DestinationID: "w", DestinationLabel: "Rent",
-			Method: allocation.MethodPercentage, BPS: 2000, Priority: 1, CreatedAt: now}, rule("Big", 2, 90_000_000)},
-	}
-	for name, rs := range edits {
-		s.Rules = rules{list: rs}
-		if _, err := s.Confirm(context.Background(), user, pv.CreditID, pv.PlanID); !errors.Is(err, runnow.ErrPlanChanged) {
-			t.Errorf("%s: got %v", name, err)
-		}
-	}
-	if sp.calls != 0 {
-		t.Fatalf("a changed plan must not split, got %d calls", sp.calls)
-	}
-}
-
-func TestConfirmBalanceRefusesAChangedPlan(t *testing.T) {
-	s, _, _, sp := rig()
-	id := runnow.PlanID(runnow.SourceBalance, "", 40_000_000, []allocation.Rule{rule("Rent", 1, 10_000_000), rule("Big", 2, 90_000_000)})
-	s.Rules = rules{list: []allocation.Rule{rule("Rent", 1, 5_000_000), rule("Big", 2, 90_000_000)}}
-	if _, err := s.ConfirmBalance(context.Background(), user, 40_000_000, id); !errors.Is(err, runnow.ErrPlanChanged) || sp.balCalls != 0 {
-		t.Fatalf("got %v calls %d", err, sp.balCalls)
-	}
-}
-
-func TestPlanIDIgnoresReadOrderAndSeparatesPlans(t *testing.T) {
-	a, b := rule("A", 1, 100), rule("B", 2, 200)
-	one := runnow.PlanID("credit", "c1", 1000, []allocation.Rule{a, b})
-	if one != runnow.PlanID("credit", "c1", 1000, []allocation.Rule{b, a}) {
-		t.Fatal("the order rules were read in must not change the plan")
-	}
-	for name, other := range map[string]string{
-		"amount": runnow.PlanID("credit", "c1", 1001, []allocation.Rule{a, b}),
-		"credit": runnow.PlanID("credit", "c2", 1000, []allocation.Rule{a, b}),
-		"source": runnow.PlanID("balance", "c1", 1000, []allocation.Rule{a, b}),
-	} {
-		if other == one {
-			t.Errorf("%s must change the plan id", name)
-		}
 	}
 }
