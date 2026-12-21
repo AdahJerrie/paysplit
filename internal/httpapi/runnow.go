@@ -13,8 +13,8 @@ import (
 // RunNow is what the Run Now endpoints need from runnow.Service.
 type RunNow interface {
 	Preview(ctx context.Context, p identity.Principal) (runnow.Preview, error)
-	Confirm(ctx context.Context, p identity.Principal, creditID string) (runnow.Outcome, error)
-	ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (runnow.Outcome, error)
+	Confirm(ctx context.Context, p identity.Principal, creditID, planID string) (runnow.Outcome, error)
+	ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo, planID string) (runnow.Outcome, error)
 }
 
 func (h *handlers) runNowRoutes(mux *http.ServeMux) {
@@ -47,7 +47,7 @@ func (h *handlers) runNowPreview(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"source": pv.Source, "credit_id": pv.CreditID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
+		"source": pv.Source, "credit_id": pv.CreditID, "plan_id": pv.PlanID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
 		"lines": runNowLines(pv.Lines), "allocated_kobo": int64(pv.Allocated), "remainder_kobo": int64(pv.Remainder), "status": pv.Status,
 	})
 }
@@ -59,6 +59,9 @@ func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p ident
 		// amount shown in the preview.
 		Source     string `json:"source"`
 		AmountKobo int64  `json:"amount_kobo"`
+		// PlanID is the plan_id from the preview. Optional: when sent, the
+		// split runs only if the plan is still exactly that one.
+		PlanID string `json:"plan_id"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		h.fail(w, r, err)
@@ -69,9 +72,9 @@ func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p ident
 		err error
 	)
 	if in.Source == runnow.SourceBalance {
-		o, err = h.RunNow.ConfirmBalance(r.Context(), p, money.Kobo(in.AmountKobo))
+		o, err = h.RunNow.ConfirmBalance(r.Context(), p, money.Kobo(in.AmountKobo), in.PlanID)
 	} else {
-		o, err = h.RunNow.Confirm(r.Context(), p, in.CreditID)
+		o, err = h.RunNow.Confirm(r.Context(), p, in.CreditID, in.PlanID)
 	}
 	if err != nil {
 		h.fail(w, r, err)

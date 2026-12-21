@@ -19,6 +19,7 @@ type runNowFake struct {
 	err     error
 	gotUser string
 	gotID   string
+	gotPlan string
 	confirm int
 	balance int64
 }
@@ -28,15 +29,15 @@ func (f *runNowFake) Preview(_ context.Context, p identity.Principal) (runnow.Pr
 	return f.pv, f.err
 }
 
-func (f *runNowFake) Confirm(_ context.Context, p identity.Principal, id string) (runnow.Outcome, error) {
+func (f *runNowFake) Confirm(_ context.Context, p identity.Principal, id, planID string) (runnow.Outcome, error) {
 	f.confirm++
-	f.gotUser, f.gotID = p.UserID, id
+	f.gotUser, f.gotID, f.gotPlan = p.UserID, id, planID
 	return f.out, f.err
 }
 
-func (f *runNowFake) ConfirmBalance(_ context.Context, p identity.Principal, expected money.Kobo) (runnow.Outcome, error) {
+func (f *runNowFake) ConfirmBalance(_ context.Context, p identity.Principal, expected money.Kobo, planID string) (runnow.Outcome, error) {
 	f.confirm++
-	f.gotUser, f.balance = p.UserID, int64(expected)
+	f.gotUser, f.balance, f.gotPlan = p.UserID, int64(expected), planID
 	return f.out, f.err
 }
 
@@ -44,7 +45,7 @@ func runNowRig() (*rig, *runNowFake) {
 	r := newRig(true)
 	r.id.principal = identity.Principal{UserID: "u-session", EmailVerified: true}
 	f := &runNowFake{
-		pv: runnow.Preview{CreditID: "c1", Amount: 50_000_000, SettledAt: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), Allocated: 10_000_000, Remainder: 40_000_000, Status: "partially_completed",
+		pv: runnow.Preview{CreditID: "c1", PlanID: "plan-1", Amount: 50_000_000, SettledAt: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), Allocated: 10_000_000, Remainder: 40_000_000, Status: "partially_completed",
 			Lines: []runnow.Line{{Rule: "Rent", DestinationType: "wallet", Destination: "Rent", Priority: 1, Requested: 10_000_000, Available: 50_000_000, Status: "allocated"}}},
 		out: runnow.Outcome{CreditID: "c1", ExecutionID: "e1", Status: "successful", Remainder: 40_000_000},
 	}
@@ -132,6 +133,34 @@ func TestRunNowBalanceChangedIsAConflict(t *testing.T) {
 	f.err = runnow.ErrBalanceChanged
 	rec := r.call("POST", "/run-now", `{"source":"balance","amount_kobo":4000000}`, true)
 	if rec.Code != 409 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRunNowPreviewShowsThePlanID(t *testing.T) {
+	r, _ := runNowRig()
+	rec := r.call("GET", "/run-now/preview", "", true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"plan_id":"plan-1"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRunNowConfirmPassesThePlanIDOnBothPaths(t *testing.T) {
+	r, f := runNowRig()
+	if rec := r.call("POST", "/run-now", `{"credit_id":"c1","plan_id":"plan-1"}`, true); rec.Code != 200 || f.gotPlan != "plan-1" {
+		t.Fatalf("credit: %d %s plan %q", rec.Code, rec.Body.String(), f.gotPlan)
+	}
+	f.gotPlan = ""
+	if rec := r.call("POST", "/run-now", `{"source":"balance","amount_kobo":4000000,"plan_id":"plan-2"}`, true); rec.Code != 200 || f.gotPlan != "plan-2" {
+		t.Fatalf("balance: %d %s plan %q", rec.Code, rec.Body.String(), f.gotPlan)
+	}
+}
+
+func TestRunNowPlanChangedIsAConflictWithItsOwnCode(t *testing.T) {
+	r, f := runNowRig()
+	f.err = runnow.ErrPlanChanged
+	rec := r.call("POST", "/run-now", `{"credit_id":"c1","plan_id":"stale"}`, true)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"error":"plan_changed"`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
