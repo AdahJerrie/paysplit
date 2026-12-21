@@ -1445,7 +1445,8 @@ paths:
       description: Needs approved KYC. Records nothing. While a credit is waiting, `source` is `credit` and the
         oldest one is previewed. When none waits and the salary account still holds money (leftover remainder, or a
         failed transfer's refund), `source` is `balance`, `credit_id` is empty and `amount_kobo` is the balance;
-        percentages are of that amount. 404 when there is nothing to split; 409 when there are no active rules.
+        percentages are of that amount. `plan_id` fingerprints exactly this plan (the money and the active rules);
+        send it back to `POST /run-now`. 404 when there is nothing to split; 409 when there are no active rules.
       responses:
         '200':
           description: OK
@@ -1458,6 +1459,8 @@ paths:
                     type: string
                     enum: [credit, balance]
                   credit_id:
+                    type: string
+                  plan_id:
                     type: string
                   amount_kobo:
                     type: integer
@@ -1536,7 +1539,9 @@ paths:
       description: Needs approved KYC. Send `credit_id` to split a waiting credit; it must be yours and unsplit, and
         a second call for it is 404. Send `source` `balance` with the `amount_kobo` shown in the preview to split the
         money left in the salary account; if the balance is no longer that amount nothing is done and the answer is
-        409, so review again. Two calls at once split the money once. Uses the same split as an automatic run.
+        409, so review again. Send the preview's `plan_id` as well and the split runs only if the amount and your
+        active rules are still exactly what you reviewed; otherwise nothing is done and the answer is 409
+        `plan_changed`, so preview again. `plan_id` is optional; without it only the balance check applies. Two calls at once split the money once. Uses the same split as an automatic run.
       requestBody:
         required: true
         content:
@@ -1551,8 +1556,11 @@ paths:
                   enum: [balance]
                 amount_kobo:
                   type: integer
+                plan_id:
+                  type: string
             example:
               credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+              plan_id: 5b0e0c3f6a0f4c1e9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d
       responses:
         '200':
           description: OK
