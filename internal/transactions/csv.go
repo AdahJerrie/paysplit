@@ -49,6 +49,7 @@ func (st Statement) WriteCSV(w io.Writer) error {
 		{"Total salary received (successful)", st.TotalReceived},
 		{"Total allocated and transferred (successful)", st.TotalAllocated},
 		{"Pending allocations and transfers", st.Pending},
+		{"Total moved back to salary account (successful)", st.TotalMovedBack},
 	} {
 		if err := rec("", "", "", t.label, "", Naira(t.kobo), strconv.FormatInt(t.kobo, 10)); err != nil {
 			return err

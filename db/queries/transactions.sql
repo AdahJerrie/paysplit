@@ -1,7 +1,9 @@
 -- name: ListTransactions :many
--- One flat list: salary credits, then one row per execution line that moved or
--- tried to move money (skipped lines are not transactions). The same text id
--- ('cr_<uuid>' or 'ln_<uuid>') is what the detail and receipt endpoints take.
+-- One flat list: salary credits, one row per execution line that moved or
+-- tried to move money (skipped lines are not transactions), and one row per
+-- move from a wallet back to the salary account. The same text id ('cr_<uuid>',
+-- 'ln_<uuid>' or 'wm_<uuid>') is what the detail and receipt endpoints take.
+-- A wallet move is filed under its wallet, so filtering by wallet finds it.
 WITH tx AS (
   SELECT 'cr_' || c.id::text AS id, 'salary_received'::text AS type, 'successful'::text AS status,
          c.provider_reference AS reference, c.amount_kobo AS amount_kobo, c.settled_at AS occurred_at,
@@ -24,6 +26,14 @@ WITH tx AS (
     LEFT JOIN wallets w ON l.destination_type = 'wallet' AND w.id = l.destination_id
     LEFT JOIN beneficiaries b ON l.destination_type = 'beneficiary' AND b.id = l.destination_id
    WHERE l.status <> 'skipped_insufficient_funds'
+  UNION ALL
+  SELECT 'wm_' || m.id::text, 'wallet_to_salary'::text, 'successful'::text, m.reference, m.amount_kobo, m.created_at,
+         ('Moved from ' || COALESCE(w.name, 'removed wallet') || ' to salary account')::text,
+         m.wallet_id::text, COALESCE(w.name, '')::text,
+         ''::text, ''::text, ''::text
+    FROM wallet_movements m
+    LEFT JOIN wallets w ON w.id = m.wallet_id
+   WHERE m.user_id = $1::uuid
 )
 SELECT id, type, status, reference, amount_kobo, occurred_at, description, destination_id, destination_name,
        credit_id, rule_name, execution_id

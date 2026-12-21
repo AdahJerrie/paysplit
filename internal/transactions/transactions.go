@@ -28,6 +28,8 @@ const (
 	TypeSalaryReceived      = "salary_received"
 	TypeWalletAllocation    = "wallet_allocation"
 	TypeBeneficiaryTransfer = "beneficiary_transfer"
+	// TypeWalletToSalary is money moved from a wallet back to the salary account.
+	TypeWalletToSalary = "wallet_to_salary"
 
 	StatusPending    = "pending"
 	StatusSuccessful = "successful"
@@ -43,7 +45,7 @@ var (
 	// ErrTooLarge means a statement period holds more rows than one statement may.
 	ErrTooLarge = errors.New("statement period is too large, choose a shorter one")
 
-	types    = map[string]bool{TypeSalaryReceived: true, TypeWalletAllocation: true, TypeBeneficiaryTransfer: true}
+	types    = map[string]bool{TypeSalaryReceived: true, TypeWalletAllocation: true, TypeBeneficiaryTransfer: true, TypeWalletToSalary: true}
 	statuses = map[string]bool{StatusPending: true, StatusSuccessful: true, StatusFailed: true, StatusReversed: true}
 )
 
@@ -103,7 +105,7 @@ func Date(s string) (time.Time, error) {
 func toQuery(f Filter) (Query, error) {
 	bad := map[string]string{}
 	if f.Type != "" && !types[f.Type] {
-		bad["type"] = "use salary_received, wallet_allocation or beneficiary_transfer"
+		bad["type"] = "use salary_received, wallet_allocation, beneficiary_transfer or wallet_to_salary"
 	}
 	if f.Status != "" && !statuses[f.Status] {
 		bad["status"] = "use pending, successful, failed or reversed"
@@ -184,7 +186,7 @@ func (s *Service) Receipt(ctx context.Context, p identity.Principal, id string) 
 	if t.Status != StatusSuccessful {
 		return Receipt{}, ErrNoReceipt
 	}
-	kind := map[string]string{TypeSalaryReceived: "salary received", TypeWalletAllocation: "wallet allocation", TypeBeneficiaryTransfer: "transfer"}[t.Type]
+	kind := map[string]string{TypeSalaryReceived: "salary received", TypeWalletAllocation: "wallet allocation", TypeBeneficiaryTransfer: "transfer", TypeWalletToSalary: "wallet to salary movement"}[t.Type]
 	return Receipt{Number: t.Reference, Tx: t, IssuedFor: kind}, nil
 }
 
@@ -195,6 +197,7 @@ type Statement struct {
 	TotalReceived  int64     // successful salary received
 	TotalAllocated int64     // successful wallet allocations and transfers
 	Pending        int64     // allocations and transfers still pending
+	TotalMovedBack int64     // successful moves from wallets back to the salary account
 }
 
 func (s *Service) Statement(ctx context.Context, p identity.Principal, from, to time.Time) (Statement, error) {
@@ -225,6 +228,10 @@ func (s *Service) Statement(ctx context.Context, p identity.Principal, from, to 
 		switch {
 		case r.Type == TypeSalaryReceived && r.Status == StatusSuccessful:
 			st.TotalReceived += r.AmountKobo
+		case r.Type == TypeWalletToSalary && r.Status == StatusSuccessful:
+			st.TotalMovedBack += r.AmountKobo
+		case r.Type == TypeWalletToSalary:
+			// not successful: counts in no total
 		case r.Type != TypeSalaryReceived && r.Status == StatusSuccessful:
 			st.TotalAllocated += r.AmountKobo
 		case r.Type != TypeSalaryReceived && r.Status == StatusPending:
