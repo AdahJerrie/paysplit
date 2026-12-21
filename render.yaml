@@ -32,13 +32,29 @@ services:
       # (until the console is open to you, a self-made secret: docs/DEPLOYMENT.md).
       - key: HEPAID_WEBHOOK_SECRET
         sync: false
-      # KYC (Bytid). Without the key the verification endpoints are off.
+      # Set only to run against a live HePaid key. Without it the app refuses
+      # to start with one, so real money cannot move by accident.
+      - key: ALLOW_LIVE_PAYMENTS
+        sync: false
+
       # How many proxies Render puts in front of the app. Leave it unset until
       # the log shows "rate limits count every client as one address", then set
       # it to the number in that line (docs/DEPLOYMENT.md, "Rate limits behind
       # Render"). Unset, every user shares one rate-limit bucket.
       - key: TRUST_PROXY_HOPS
         sync: false
+
+      # Browser access, both optional and both off by default. ALLOWED_ORIGINS
+      # is a comma-separated list of the web app's origins; without it no
+      # browser origin is allowed. COOKIE_SAMESITE=none is needed only when the
+      # web app is served from another site (docs/DEPLOYMENT.md). Either may be
+      # left blank.
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: COOKIE_SAMESITE
+        sync: false
+
+      # KYC (Bytid). Without the key the verification endpoints are off.
       - key: BYTID_API_KEY
         sync: false
       - key: BYTID_BASE_URL
