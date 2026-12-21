@@ -60,6 +60,8 @@ type Deps struct {
 	Notifications Notifications
 	// RunNow enables the Run Now endpoints.
 	RunNow RunNow
+	// WalletMove enables moving money from a wallet back to the salary account.
+	WalletMove WalletMover
 	// Salary enables the salary account endpoints.
 	Salary SalaryAccounts
 	// History enables GET /history.
@@ -121,6 +123,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.RunNow != nil && d.Identity != nil {
 		h.runNowRoutes(mux)
+	}
+	if d.WalletMove != nil && d.Identity != nil {
+		h.walletMoveRoutes(mux)
 	}
 	if d.Salary != nil && d.Identity != nil {
 		h.salaryRoutes(mux)

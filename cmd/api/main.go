@@ -43,6 +43,7 @@ import (
 	"paysplit/internal/split"
 	"paysplit/internal/sweep"
 	"paysplit/internal/transactions"
+	"paysplit/internal/walletmove"
 	"paysplit/internal/webhook"
 	"paysplit/internal/worker"
 )
@@ -219,6 +220,12 @@ func run(log *slog.Logger) error {
 			Notifications: noteSvc,
 			Export:        exportSvc,
 			RunNow:        &runnow.Service{Gate: access.Guard{KYC: tracker, Audit: auditor}, Credits: postgres.NewHistoryStore(pool), Rules: postgres.NewActiveRulesSource(pool), Splitter: splitSvc, Audit: audit.Recorder{Sink: auditor}}, CookieSecure: cfg.CookieSecure, CrossSiteCookie: cfg.CookieSameSite == "none", SessionTTL: idSvc.Config.SessionTTL,
+			WalletMove: &walletmove.Service{
+				Guard: access.Guard{KYC: tracker, Audit: auditor}, Store: postgres.NewWalletMoveStore(pool), Audit: audit.Recorder{Sink: auditor},
+				AuditFailed: func(a audit.Action, err error) {
+					log.Error("audit write failed", "action", string(a), "error", err.Error())
+				},
+			},
 			Edge: httpapi.Edge{
 				AllowedOrigins: cfg.AllowedOrigins, PerMinute: cfg.RateLimitPerMin, StrictPerMinute: cfg.AuthRateLimitPerMin,
 				TrustedProxyHops: cfg.TrustedProxyHops,

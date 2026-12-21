@@ -16,6 +16,7 @@ import (
 	"paysplit/internal/runnow"
 	"paysplit/internal/salaryacct"
 	"paysplit/internal/transactions"
+	"paysplit/internal/walletmove"
 )
 
 // SessionCookie is the cookie that carries the session token.
@@ -137,6 +138,12 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your salary balance changed since you reviewed it, review it again"})
 	case errors.Is(err, runnow.ErrPlanChanged):
 		writeJSON(w, 409, errorBody{Error: "plan_changed", Message: "your split rules changed since you reviewed this plan, review it again"})
+	case errors.Is(err, walletmove.ErrInsufficientFunds):
+		writeJSON(w, 409, errorBody{Error: "insufficient_funds", Message: "that wallet does not hold that much"})
+	case errors.Is(err, walletmove.ErrKeyReused):
+		writeJSON(w, 409, errorBody{Error: "idempotency_key_reused", Message: "that Idempotency-Key was used for a different move, use a new key"})
+	case errors.Is(err, walletmove.ErrNoSalaryAccount):
+		writeJSON(w, 409, errorBody{Error: "conflict", Message: "you have no salary account to move money to"})
 	case errors.Is(err, runnow.ErrNoRules):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "you have no active split rules, activate a rule first"})
 	case errors.Is(err, salaryacct.ErrNotFound):
