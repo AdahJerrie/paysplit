@@ -15,14 +15,14 @@ Every tool is free and runs in a sandbox. No real money moves.
   - HePaid documents no way to send money into a virtual account in test mode, so `make simulate-deposit` sends a correctly signed pay-in event instead (ADR-037). It exercises the real signature check, inbox, credit, fee and split path; it does not exercise HePaid's own deposit.
   - Its console was not open to new accounts when this was built, so no webhook endpoint is registered and transfers are settled by the reconciliation sweep. A real signed webhook has not been seen yet.
   - The test server is a development deployment run by a small team; if it is down, nothing completes.
-  - A virtual account's `accountName` came back shortened to its first three letters.
+  - A virtual account's `accountName` came back as "Pay" for a requested name, not the name asked for (`docs/SANDBOX_PROOF.md`). Why it is shortened is not established, so nothing in the product relies on that field.
 - **Cost:** free test mode.
 
 ## KYC: Bytid (sandbox)
 - **Does:** BVN and NIN lookup, face match, liveness, one REST API.
 - **Why:** its sandbox is free and open from sign-up. Prembly needed business email and details, and Dojah did not respond.
 - **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
-- **Built and used:** the BVN lookup (`POST /v1/identity/bvn`) and the NIN lookup (`POST /v1/identity/nin`, built from Bytid's published docs and a fake server, not yet run against the sandbox), passing only when Bytid says `verified` and both the first and last name match. Bytid's `failed` status means its registry was unreachable, so it is treated as an outage, never as a rejection.
+- **Built and used:** the BVN lookup (`POST /v1/identity/bvn`) and the NIN lookup (`POST /v1/identity/nin`), both written against Bytid's published docs and tested against a fake server. **Neither has been run against Bytid's sandbox**, and the suite has no live check for them, so the request and answer shapes are taken from the documentation. Both pass only when Bytid says `verified` and the first and last name match. Bytid's `failed` status means its registry was unreachable, so it is treated as an outage, never as a rejection.
 - **Port:** hidden behind the `kyc.Provider` interface, so the vendor can change without touching core code.
 - **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it unless the HePaid key is a test key.
 - **Cost:** free sandbox.

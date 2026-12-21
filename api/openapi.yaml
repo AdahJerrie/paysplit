@@ -1,4 +1,4 @@
-# Generated from the router's endpoint table; see docs/API_USAGE.md for a walkthrough.
+# Hand-written, kept in step with the router by hand; see docs/API_USAGE.md for a walkthrough.
 openapi: 3.0.3
 info:
   title: PaySplit API
@@ -11,8 +11,9 @@ info:
     "<code>", ...}`.
 
 
-    Any endpoint except /health and the webhook can answer 429 `rate_limited` with a `Retry-After` header (120 requests
-    a minute per client, 10 a minute for POST /auth/*, /kyc/* and /salary-account). A browser write from an origin that
+    Any endpoint except /health and the webhook can answer 429 `rate_limited` with a `Retry-After` header (by default
+    120 requests a minute per client, and 10 a minute for POST /auth/*, /kyc/* and /salary-account; both are set by
+    RATE_LIMIT_PER_MIN and AUTH_RATE_LIMIT_PER_MIN). A browser write from an origin that
     is not allowed answers 403 `origin_not_allowed`.'
 servers:
 - url: https://paysplit-api-8xpt.onrender.com

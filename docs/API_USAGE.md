@@ -14,13 +14,13 @@ A copy-paste walkthrough with `curl`. The same endpoints are in [`api/openapi.ya
 |---|---|---|
 | 400 | `bad_request`, `invalid_token` | malformed body, unknown field, bad or expired link token |
 | 401 | `unauthenticated`, `invalid_credentials` | no or ended session, wrong email or password |
-| 403 | `email_not_verified`, `kyc_required` | verify the email, or finish KYC (`next_step` says how) |
+| 403 | `email_not_verified`, `kyc_required`, `origin_not_allowed` | verify the email, finish KYC (`next_step` says how), or the browser origin is not in `ALLOWED_ORIGINS` |
 | 404 | `not_found` | missing, or someone else's resource (the same answer on purpose) |
 | 409 | `conflict` | name already used, rule limit, already verified |
 | 413 | `too_large` | body over the limit |
-| 422 | `validation` | `fields` names each bad field |
+| 422 | `validation`, `salary_account_rejected` | `fields` names each bad field; or the provider refused to create the salary account |
 | 429 | `rate_limited` | too many attempts (`Retry-After` set) |
-| 503 | `verification_unavailable`, `salary_account_unavailable` | a provider is down; nothing changed, try again |
+| 503 | `verification_unavailable`, `salary_account_unavailable`, `name_enquiry_unavailable` | a provider is down; nothing changed, try again |
 
 ## 1. Account
 
@@ -108,6 +108,8 @@ Wallet categories: `savings, emergency, rent, bills, education, travel, investme
 ## 6b. Run Now
 
 A salary credit is split automatically when it arrives, but not if the user was not yet approved or had no active rules. Those credits show in `/history` as `awaiting_split`. `GET /run-now/preview` shows what the oldest one would become (nothing is recorded). `POST /run-now` with `{"credit_id": "..."}` splits that credit now, recorded as `manual`. It needs approved KYC; a credit that is not yours, or was already split, is a 404; no active rules is a 409.
+
+The preview also answers with `"source": "balance"` when there is no unsplit credit but the salary account still holds money. To split that, send `{"source": "balance", "amount_kobo": <the amount the preview showed>}`; a stale amount is refused (409) so two tabs cannot split the same money twice, and percentage rules are worked out on the amount being split now. The answer repeats which it was in `funds`.
 
 When no credit is waiting but the salary account still holds money (what the rules left over, or a failed transfer's refund), the preview has `"source": "balance"`, an empty `credit_id` and `amount_kobo` set to that balance. Confirm it with `{"source": "balance", "amount_kobo": <the preview amount>}`. If the balance is no longer that amount (a salary arrived, another run, a transfer came back) nothing is done and the answer is a 409: review again. Percentage rules are of the amount being split, not of an earlier salary. Two confirmations at once split the money once.
 
