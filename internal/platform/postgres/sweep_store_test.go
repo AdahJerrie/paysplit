@@ -35,8 +35,11 @@ func (f kycFixture) approve(t *testing.T, uid string) {
 func TestSweepCandidatesAreUnsplitCreditsOfApprovedUsersWithActiveRules(t *testing.T) {
 	f := newKYCFixture(t)
 	st := postgres.NewSweepStore(f.pool)
-	// A window nobody else's test uses, so shared rows cannot interfere.
-	base := time.Date(2031, 3, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(time.Now().UnixNano()%1_000_000) * time.Second)
+	// A window nobody else's test uses, so shared rows cannot interfere. The
+	// test database keeps every earlier run's credits, so the start is spread
+	// over about 60 years: two runs land in the same 25-hour window only by
+	// bad luck, however many runs the database has seen.
+	base := time.Date(2100, 1, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(time.Now().UnixNano()%2_000_000_000) * time.Second)
 
 	ready, readyLater := f.newUser(t), f.newUser(t)
 	f.approve(t, ready)
