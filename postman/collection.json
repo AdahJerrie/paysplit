@@ -821,6 +821,43 @@
               ]
             }
           }
+        },
+        {
+          "name": "POST /wallets/{id}/move-to-salary - Move money from a wallet back to the salary account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "move-{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/wallets/{{id}}/move-to-salary",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets",
+                "{{id}}",
+                "move-to-salary"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount_kobo\": 2500000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs approved KYC. Any amount from 1 kobo up to the wallet's balance; an internal movement with no fee. Idempotency-Key is required: repeating the same request with the same key answers 200 with the first move and moves nothing more. 409 insufficient_funds if the wallet holds less; 409 idempotency_key_reused for the same key with another wallet or amount. Postman's {{$guid}} makes a new key for every send; to test a retry, paste a fixed key."
+          }
         }
       ]
     },

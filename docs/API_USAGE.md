@@ -118,6 +118,16 @@ PLAN=$(curl -s -b c.jar $BASE/run-now/preview | jq -r .plan_hash)
 curl -s -b c.jar -H "$H" -d "{\"credit_id\":\"$CREDIT\",\"plan_hash\":\"$PLAN\"}" $BASE/run-now
 ```
 
+## 6c. Move money from a wallet back to the salary account
+
+`POST /wallets/{id}/move-to-salary` with `{"amount_kobo": 2500000}` and an `Idempotency-Key` header moves any amount from 1 kobo up to the wallet's balance back to the salary account (FR-11). It needs approved KYC. It is an internal ledger movement, not a bank transfer: no provider call, no fee (`fee_kobo` is always 0), and no pending state, so the answer is `successful` or a refusal. The answer carries both balances after the move.
+
+The `Idempotency-Key` (8-64 letters, digits, `.`, `_`, `-`) is required. Sending the same request again, for example after a timeout, answers 200 with `"replayed": true` and the first move; money moves once. The same key with another wallet or amount is 409 `idempotency_key_reused`. More than the wallet holds is 409 `insufficient_funds`; a wallet that is not yours is 404. The move appears in `/transactions` as `wallet_to_salary` (filter by wallet with `destination_id`), has a receipt, and statements show it under "Total moved back to salary account" (ADR-044).
+
+```bash
+curl -s -b c.jar -H "$H" -H "Idempotency-Key: move-$(uuidgen)" -d '{"amount_kobo":2500000}' $BASE/wallets/$WALLET/move-to-salary
+```
+
 ## 7. Notifications
 
 `GET /notifications?unread=true&limit=20&offset=0` lists in-app notifications (salary received, split executed, insufficient funds, transfer problems) with an `unread` count. `POST /notifications/{id}/read` marks one read (204; 404 if it is not yours).

@@ -1076,7 +1076,7 @@ paths:
       - Transactions
       summary: Flat list of money movements, newest first
       operationId: get_transactions
-      description: 'Types: salary_received, wallet_allocation, beneficiary_transfer. Statuses: pending, successful,
+      description: 'Types: salary_received, wallet_allocation, beneficiary_transfer, wallet_to_salary. Statuses: pending, successful,
         failed, reversed. Query: type, status, destination_id, from and to (YYYY-MM-DD, both days included, Lagos
         time), q (reference or description), limit (1-100), offset. Skipped rules are not transactions; see /history.'
       responses:
@@ -1752,6 +1752,94 @@ paths:
                 $ref: '#/components/schemas/Error'
         '401':
           description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /wallets/{id}/move-to-salary:
+    post:
+      tags:
+      - Wallets
+      summary: Move money from a wallet back to the salary account (internal, no fee)
+      operationId: post_wallets_id_move_to_salary
+      description: Needs approved KYC. Any amount from 1 kobo up to the wallet's balance. An internal ledger
+        movement, not a bank transfer, so it has no provider call, no fee and no pending state; it is either
+        successful or refused. The `Idempotency-Key` header (8-64 characters of letters, digits, `.`, `_`, `-`) is
+        required. Repeating a request with the same key, wallet and amount answers 200 with the first move and moves
+        nothing more; the same key with another wallet or amount is 409 `idempotency_key_reused`. More than the
+        wallet holds is 409 `insufficient_funds`. A wallet that is not yours is 404. The move shows in
+        `/transactions` as type `wallet_to_salary`, filterable by wallet with `destination_id`.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9._-]{8,64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount_kobo:
+                  type: integer
+                  minimum: 1
+              required: [amount_kobo]
+            example:
+              amount_kobo: 2500000
+      responses:
+        '201':
+          description: Moved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletMove'
+        '200':
+          description: The same request was already done; this is the first answer, nothing moved again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletMove'
+        '400':
+          description: bad_request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified or kyc_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: insufficient_funds, idempotency_key_reused, or conflict (no salary account)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation (amount_kobo or Idempotency-Key)
           content:
             application/json:
               schema:
@@ -2581,6 +2669,33 @@ components:
       in: cookie
       name: paysplit_session
   schemas:
+    WalletMove:
+      type: object
+      properties:
+        id:
+          type: string
+        wallet_id:
+          type: string
+        reference:
+          type: string
+        amount_kobo:
+          type: integer
+        fee_kobo:
+          type: integer
+          description: Always 0, an internal movement has no fee.
+        status:
+          type: string
+          enum: [successful]
+        created_at:
+          type: string
+          format: date-time
+        replayed:
+          type: boolean
+          description: true when this answers an earlier request with the same Idempotency-Key.
+        wallet_balance_kobo:
+          type: integer
+        salary_balance_kobo:
+          type: integer
     Error:
       type: object
       required:

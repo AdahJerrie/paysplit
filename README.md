@@ -120,6 +120,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `GET /transactions`, `GET /transactions/{id}`, `GET /transactions/{id}/receipt`, `GET /statements` | flat transaction list with filters and search, receipt, CSV statement |
 | `GET /dashboard`, `GET`/`PUT /profile` | one-screen summary; country, phone and expected salary day |
 | `GET /run-now/preview`, `POST /run-now` | split a credit that was not split automatically (preview, then confirm with the preview's `plan_hash`) |
+| `POST /wallets/{id}/move-to-salary` | move money from a wallet back to the salary account (internal, no fee, needs an `Idempotency-Key` header) |
 | `GET /notifications`, `POST /notifications/{id}/read` | in-app notifications |
 | `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
 | `GET`/`POST /wallets`, `PATCH`/`DELETE /wallets/{id}` | wallets |

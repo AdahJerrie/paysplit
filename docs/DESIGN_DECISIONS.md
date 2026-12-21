@@ -622,3 +622,21 @@ not even checked against the amount.
 - **Refused:** a version number or `updated_at` on the rule set (it needs a new column and a migration, and a no-op edit would still invalidate a review); re-reading the rules inside the split transaction and comparing there (the pure check above already compares the exact rules the split uses); keeping `plan_hash` optional for old clients (there is no client to break, and an optional guard is skipped by the one caller that matters).
 - **Not covered:** transfer limits. The preview runs the engine without them, as it always did, so a limit that bites between the preview and the confirm still skips a line; the user is told in the notification and the history reason (ADR-034). A beneficiary's bank details are not in the hash either: an edit to them is emailed to the owner (ADR-041), and the rule still points at the same beneficiary.
 - **Trade-off accepted:** a client written against the old contract gets a 422 until it sends the hash. The hash is not a secret or a signature; it only has to differ when the plan differs.
+
+## ADR-044: Moving money from a wallet back to the salary account (FR-11)
+
+FR-11 lets a user move money from a wallet to the salary account. The ledger
+already had the journal (`ledger.WalletToSalary`), the KYC action and the audit
+action; nothing used them, and nothing could make a repeated request safe.
+
+- **Decision:**
+  1. **An internal ledger movement.** One balanced journal, wallet to salary account, in one transaction. No provider call and no fee (`fee_kobo` is always 0), so there is no pending or failed state to show: a move is `successful` or refused. FR-11's "internal movement, not an external transfer" is the ledger event `wallet_to_salary`.
+  2. **`POST /wallets/{id}/move-to-salary`, amount 1 kobo up to the wallet's balance.** KYC approval is required (FR-06). The overdraft trigger on user accounts stays the backstop; the service checks the balance first so the answer is 409 `insufficient_funds`, not a database error.
+  3. **`Idempotency-Key` header, required.** The PRD says duplicate requests cannot move the same funds twice. A new insert-only table `wallet_movements` holds the key with `UNIQUE (user_id, idempotency_key)`, the wallet, the amount and the journal reference. The same key with the same wallet and amount answers 200 `replayed: true` with the first move; with another wallet or amount it is 409 `idempotency_key_reused`. Keys belong to a user.
+  4. **Serialised with Run Now.** The move takes the same per-user advisory lock as a balance run, so a move and a split of the salary balance cannot interleave, and two moves cannot both pass the balance check. The journal reference is `wallet_to_salary:<user>:<key>`, a second guard against a double post.
+  5. **History.** `wallet_to_salary` is a new transaction type in the flat list, filterable by wallet (the wallet is the row's `destination_id`, FR-22), with a receipt. A statement counts it under "Total moved back to salary account" and not under "allocated and transferred", so the totals still reconcile with the rows.
+  6. **Audited, not notified.** A move writes an audit entry with the movement id and the amount; the wallet name is not in it. The user is the one who asked, so no notification is sent.
+- **Why a table and not the journal reference alone:** the reference would stop a second post but cannot say "this is a repeat of that request" or notice the same key used for something else; the table answers both, and gives the history query one row per move with the amount, wallet and time.
+- **Refused:** an optional key (the one client that retries is the one that omits it); a fixed or percentage amount (the user asked for any amount up to the balance); a fee or limit check (limits in this API apply to external transfers, and the PRD's fee decision is open).
+- **Not covered:** FR-10's "total moved back" on the wallet detail, which needs a field on the wallet response. Wallet moves have no pending state because there is no provider to wait for.
+- **Trade-off accepted:** every move takes the user lock, so a user's moves and splits queue behind one another. A user does these rarely, and the wait is one short transaction.
