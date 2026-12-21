@@ -135,6 +135,8 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, errorBody{Error: "name_enquiry_unavailable", Message: "we could not check that account name right now, nothing was saved, try again shortly"})
 	case errors.Is(err, runnow.ErrBalanceChanged):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your salary balance changed since you reviewed it, review it again"})
+	case errors.Is(err, runnow.ErrPlanChanged):
+		writeJSON(w, 409, errorBody{Error: "plan_changed", Message: "your split rules changed since you reviewed this plan, review it again"})
 	case errors.Is(err, runnow.ErrNoRules):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "you have no active split rules, activate a rule first"})
 	case errors.Is(err, salaryacct.ErrNotFound):

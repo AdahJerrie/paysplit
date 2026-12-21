@@ -13,8 +13,8 @@ import (
 // RunNow is what the Run Now endpoints need from runnow.Service.
 type RunNow interface {
 	Preview(ctx context.Context, p identity.Principal) (runnow.Preview, error)
-	Confirm(ctx context.Context, p identity.Principal, creditID string) (runnow.Outcome, error)
-	ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo) (runnow.Outcome, error)
+	Confirm(ctx context.Context, p identity.Principal, creditID, plan string) (runnow.Outcome, error)
+	ConfirmBalance(ctx context.Context, p identity.Principal, expected money.Kobo, plan string) (runnow.Outcome, error)
 }
 
 func (h *handlers) runNowRoutes(mux *http.ServeMux) {
@@ -49,6 +49,7 @@ func (h *handlers) runNowPreview(w http.ResponseWriter, r *http.Request, p ident
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source": pv.Source, "credit_id": pv.CreditID, "amount_kobo": int64(pv.Amount), "settled_at": pv.SettledAt.UTC().Format(time.RFC3339),
 		"lines": runNowLines(pv.Lines), "allocated_kobo": int64(pv.Allocated), "remainder_kobo": int64(pv.Remainder), "status": pv.Status,
+		"plan_hash": pv.PlanHash,
 	})
 }
 
@@ -59,9 +60,15 @@ func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p ident
 		// amount shown in the preview.
 		Source     string `json:"source"`
 		AmountKobo int64  `json:"amount_kobo"`
+		// PlanHash is the plan_hash from the preview being confirmed.
+		PlanHash string `json:"plan_hash"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		h.fail(w, r, err)
+		return
+	}
+	if in.PlanHash == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "validation", Fields: map[string]string{"plan_hash": "send the plan_hash from the preview you are confirming"}})
 		return
 	}
 	var (
@@ -69,9 +76,9 @@ func (h *handlers) runNowConfirm(w http.ResponseWriter, r *http.Request, p ident
 		err error
 	)
 	if in.Source == runnow.SourceBalance {
-		o, err = h.RunNow.ConfirmBalance(r.Context(), p, money.Kobo(in.AmountKobo))
+		o, err = h.RunNow.ConfirmBalance(r.Context(), p, money.Kobo(in.AmountKobo), in.PlanHash)
 	} else {
-		o, err = h.RunNow.Confirm(r.Context(), p, in.CreditID)
+		o, err = h.RunNow.Confirm(r.Context(), p, in.CreditID, in.PlanHash)
 	}
 	if err != nil {
 		h.fail(w, r, err)
