@@ -14,7 +14,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 ## 2. Key Features
 
 - **Accounts:** register, email verification, sign in with a revocable server-side session (HttpOnly cookie), password reset that ends every session.
-- **Identity (KYC):** real BVN or NIN check against the registered name (Bytid sandbox); the number is stored encrypted and never returned, and one number can verify only one account. Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
+- **Identity (KYC):** BVN or NIN lookup matched against the registered name (Bytid), passing only when the provider says `verified` and both names match; the number is stored encrypted and never returned, and one number can verify only one account. Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
 - **Salary account:** a reserved bank account per user (HePaid virtual account), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
 - **Money in:** signed HePaid webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
@@ -90,6 +90,7 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `PORT` | no | default 8080 (Render sets it) |
 | `COOKIE_SECURE` | no | `false` only for local plain http |
 | `TEST_DATABASE_URL` | tests | a throwaway database, **never** the one the app uses |
+| `SIMULATE_TARGET_URL` | `make simulate-deposit` | where the signed deposit is posted, e.g. `http://localhost:8080` or the Render URL. Local only; never set it on Render |
 
 Values are trimmed of spaces and `\r`. A bad or missing value stops start-up with a message that names the variable and never prints the value.
 
@@ -129,11 +130,11 @@ Session cookie `paysplit_session`; bodies are JSON; amounts are integer kobo; pe
 
 ## 9. Live Deployment
 
+Render (one web service) + Neon Postgres, defined in [`render.yaml`](render.yaml); the build step runs the migrations. Step by step, including the secrets to set and the Neon pooled-host pitfall: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Free tiers sleep when idle: open `/health` a minute before a demo.
+
 ### Trying a salary split on HePaid's test server
 
 HePaid's test server cannot send money into a salary account, so the deposit is simulated and the payout is real: `make simulate-deposit USER_ID=<id from GET /me> AMOUNT=600000` posts a correctly signed `virtual_account.credited` event to the server (`SIMULATE_TARGET_URL`, with the same `HEPAID_WEBHOOK_SECRET`), which then credits, splits and sends the transfers through HePaid for real. It refuses a live key. See ADR-037.
-
-Render (one web service) + Neon Postgres, defined in [`render.yaml`](render.yaml); the build step runs the migrations. Step by step, including the secrets to set and the Neon pooled-host pitfall: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Free tiers sleep when idle: open `/health` a minute before a demo.
 
 ## 10. Testing
 
@@ -169,7 +170,7 @@ The integration tests truncate tables and the suite is run against a database th
 
 ## 12. Tool Choices
 
-[`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md): why HePaid (Monnify's payout OTP blocked an end-to-end demo and Paystack's test API refused third-party payouts), Bytid (free open sandbox), Neon, Resend and Render, what was refused, and the known gaps of each.
+[`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md): why each provider was chosen, what was refused and why, and the known gaps of each. The payment provider was changed once during the build; the reason and what it cost are recorded there and in ADR-035 and ADR-038 of [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md).
 
 ## 13. Notes for Reviewers
 
@@ -178,7 +179,7 @@ The integration tests truncate tables and the suite is run against a database th
 Honest status, so nothing surprises you:
 
 - **Test server only.** HePaid's test server moves no real money, and it is a development deployment run by one team. Its console was not open to new accounts, so no webhook endpoint is registered: transfers are settled by the reconciliation sweep, and the deposit is simulated (below).
-- **Liveness is a stand-in.** The BVN and NIN checks are real (Bytid sandbox, name-matched). Bytid's liveness is not proven in the sandbox, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up unless the HePaid key is a test key) marks only that step passed.
+- **Identity checks are built but not proven live.** The BVN and NIN lookups are written against Bytid's published API and tested against a fake server; neither has been run against Bytid's sandbox, and there is no live check for them in the suite (ADR-031, [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md)). Name matching, the encrypted store and the one-number-one-account rule are covered by tests. Bytid's liveness is not proven either, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up unless the HePaid key is a test key) marks only that step passed.
 - **Pay-in for the demo** is sent by `make simulate-deposit`: a correctly signed webhook, through the real verification, inbox, credit, fee and split path. A real signed HePaid webhook and a real deposit have not been seen yet.
 - **Proven against HePaid's test server** (`docs/SANDBOX_PROOF.md`): name enquiry (a good account resolves, a wrong one is recognised), a salary account, and a ₦100 transfer that goes from pending to successful in seconds.
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
