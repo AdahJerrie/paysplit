@@ -72,7 +72,7 @@ curl -s -b jar $BASE/history | jq '.history[0] | {amount_kobo, status, allocated
 curl -s -b jar "$BASE/notifications?unread=true" | jq '.unread, .notifications[0]'
 ```
 
-Run Now is for a credit that arrived before the user was approved or had rules: `curl -s -b jar $BASE/run-now/preview | jq`, then `curl -s -b jar -X POST $BASE/run-now -H 'Content-Type: application/json' -d '{"credit_id":"<id from preview>"}' | jq`.
+Run Now is for a credit that arrived before the user was approved or had rules: `curl -s -b jar $BASE/run-now/preview | jq`, then `curl -s -b jar -X POST $BASE/run-now -H 'Content-Type: application/json' -d '{"credit_id":"<id from preview>","plan_hash":"<plan_hash from preview>"}' | jq`. Editing a rule between the two calls makes the confirm answer 409 `plan_changed`.
 
 ## 5. Replay is harmless
 

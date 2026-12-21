@@ -1446,6 +1446,7 @@ paths:
         oldest one is previewed. When none waits and the salary account still holds money (leftover remainder, or a
         failed transfer's refund), `source` is `balance`, `credit_id` is empty and `amount_kobo` is the balance;
         percentages are of that amount. 404 when there is nothing to split; 409 when there are no active rules.
+        `plan_hash` fingerprints this exact plan (source, amount and every line); send it back to `POST /run-now`.
       responses:
         '200':
           description: OK
@@ -1469,6 +1470,9 @@ paths:
                     type: integer
                   remainder_kobo:
                     type: integer
+                  plan_hash:
+                    type: string
+                    description: Fingerprint of this plan. Confirm with it; it stops matching if a rule changes.
                   lines:
                     type: array
                     items:
@@ -1495,6 +1499,7 @@ paths:
                 status: partially_completed
                 allocated_kobo: 10000000
                 remainder_kobo: 40000000
+                plan_hash: 3f5c0e7a9b1d4c6e8a2b4d6f8091a3b5c7d9e1f30415263748596a7b8c9d0e1f
                 lines:
                 - rule: Rent
                   destination_type: wallet
@@ -1536,7 +1541,10 @@ paths:
       description: Needs approved KYC. Send `credit_id` to split a waiting credit; it must be yours and unsplit, and
         a second call for it is 404. Send `source` `balance` with the `amount_kobo` shown in the preview to split the
         money left in the salary account; if the balance is no longer that amount nothing is done and the answer is
-        409, so review again. Two calls at once split the money once. Uses the same split as an automatic run.
+        409, so review again. Both kinds also need the `plan_hash` from the preview you are confirming. If a rule was
+        edited, paused or activated since, or the hash is not that plan's, nothing is done and the answer is 409
+        `plan_changed`, so preview again; a missing `plan_hash` is 422. Two calls at once split the money once. Uses
+        the same split as an automatic run.
       requestBody:
         required: true
         content:
@@ -1551,8 +1559,13 @@ paths:
                   enum: [balance]
                 amount_kobo:
                   type: integer
+                plan_hash:
+                  type: string
+                  description: The plan_hash from the preview being confirmed.
+              required: [plan_hash]
             example:
               credit_id: 0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11
+              plan_hash: 3f5c0e7a9b1d4c6e8a2b4d6f8091a3b5c7d9e1f30415263748596a7b8c9d0e1f
       responses:
         '200':
           description: OK
@@ -1603,7 +1616,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: conflict
+          description: conflict, balance_changed, or plan_changed (a rule changed since the preview)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation (plan_hash missing)
           content:
             application/json:
               schema:

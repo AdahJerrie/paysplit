@@ -603,3 +603,22 @@ accepted `password12`. This closes that.
 - **Why this and not a bundled word list:** a local list of common passwords needs no network, but it catches only what is *common*, and the attack that matters is credential stuffing — a password breached at another service and reused here, which may be unique and still worthless. HIBP sees those; a top-100k list does not. A list typed from memory would also be a security control with no provenance.
 - **Refused:** sending the full hash (the range API exists so that nobody has to); failing closed (2); checking on sign-in, which would tell an attacker that a guessed password is breached and slow every sign-in with a network call for no gain; a bundled word list as well as HIBP (the floor in 3 is cheaper and needs no data file); alerting on a burst of failed sign-ins — the audit trail records every one, and an alert needs a threshold, a query per failure and an email channel that until the sending domain is verified reaches only the Resend account owner; wiring `gosec` with a pinned commit SHA, which has to wait for somebody who will read its findings.
 - **Trade-off accepted:** registration and reset now depend on a third party being reachable to be at their strongest, and are weaker while it is not. The dependency is one GET with a three-second timeout, no key, and no data about the person.
+
+## ADR-043: Run Now confirms the plan the user reviewed, not whatever the rules say at confirm time
+
+Run Now was already guarded against a changed amount: a balance run sends the
+previewed `amount_kobo` and `ExecuteBalance` answers `ErrBalanceChanged` if the
+salary balance moved. Nothing guarded the rules. Both paths read the active rules
+again at confirm time, so a rule edited, paused or activated between the preview
+and the confirm made the user approve one split and get another. A credit run was
+not even checked against the amount.
+
+- **Decision:**
+  1. **`plan_hash` on the preview.** `Preview` returns a SHA-256 over the source (`credit` or `balance`), the credit id (empty for a balance run), the amount, the remainder and the status, and for every line the rule id, destination type and id, priority, and the requested, allocated and available amounts, status and reason the engine gave it. Names and labels are left out, so a rename does not invalidate a review.
+  2. **Confirm sends it back.** `Confirm` and `ConfirmBalance` take the hash, read the active rules, run the same pure `allocation.Execute` the preview ran, and compare. Not equal, or empty: `runnow.ErrPlanChanged`, mapped to 409 `plan_changed`, nothing recorded, the credit's one execution unspent. The rules that were hashed are the rules handed to the split, so they cannot change between the check and the write.
+  3. **Required.** A confirm with no `plan_hash` is 422 at the handler and never reaches the service. `credit_id` runs are bound too: a hash from another credit's preview does not match.
+  4. **Existing guards stay.** `ErrBalanceChanged` still decides whether the salary balance equals the reviewed amount, inside the user lock; the hash cannot see the live balance. The unique execution per credit still stops a double run.
+- **Why:** FR-18 says Run Now is preview then confirm. A confirm that does something other than what the preview showed is not a confirm.
+- **Refused:** a version number or `updated_at` on the rule set (it needs a new column and a migration, and a no-op edit would still invalidate a review); re-reading the rules inside the split transaction and comparing there (the pure check above already compares the exact rules the split uses); keeping `plan_hash` optional for old clients (there is no client to break, and an optional guard is skipped by the one caller that matters).
+- **Not covered:** transfer limits. The preview runs the engine without them, as it always did, so a limit that bites between the preview and the confirm still skips a line; the user is told in the notification and the history reason (ADR-034). A beneficiary's bank details are not in the hash either: an edit to them is emailed to the owner (ADR-041), and the rule still points at the same beneficiary.
+- **Trade-off accepted:** a client written against the old contract gets a 422 until it sends the hash. The hash is not a secret or a signature; it only has to differ when the plan differs.

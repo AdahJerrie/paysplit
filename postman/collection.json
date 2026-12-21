@@ -676,7 +676,7 @@
                 "preview"
               ]
             },
-            "description": "Needs approved KYC. Records nothing. 404 when no credit is waiting; 409 when there are no active rules."
+            "description": "Needs approved KYC. Records nothing. 404 when no credit is waiting; 409 when there are no active rules. The answer carries plan_hash: send it back when you confirm."
           }
         },
         {
@@ -700,14 +700,14 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"credit_id\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\"\n}",
+              "raw": "{\n  \"credit_id\": \"0b2c1f10-7d0a-4a52-9a0e-6f3d6a1c9e11\",\n  \"plan_hash\": \"<plan_hash from the preview>\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
             },
-            "description": "Needs approved KYC. Send credit_id to split a waiting credit (yours, unsplit; a second call is 404), or {\"source\": \"balance\", \"amount_kobo\": <amount from the preview>} to split the money left in the salary account (409 if the balance changed). Uses the same split as an automatic run."
+            "description": "Needs approved KYC. Send credit_id to split a waiting credit (yours, unsplit; a second call is 404), or {\"source\": \"balance\", \"amount_kobo\": <amount from the preview>} to split the money left in the salary account (409 if the balance changed). Both need the plan_hash from the preview: 409 plan_changed if a rule changed since, 422 if it is missing. Uses the same split as an automatic run."
           }
         }
       ]
