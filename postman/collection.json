@@ -930,6 +930,24 @@
           }
         },
         {
+          "name": "GET /beneficiaries/{id} - Beneficiary detail with the linked rule and recent transfers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/{{id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "beneficiaries",
+                "{{id}}"
+              ]
+            },
+            "description": "Masked account, date added, the linked rule (or null) and the latest 10 transfers. 404 for a beneficiary that is not yours."
+          }
+        },
+        {
           "name": "PATCH /beneficiaries/{id} - Replace a beneficiary's editable fields",
           "request": {
             "method": "PATCH",

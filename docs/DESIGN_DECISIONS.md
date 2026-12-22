@@ -652,5 +652,19 @@ FR-10 asks for a wallet's balance, total allocated, total moved back to the sala
   4. **`pending_kobo` is always 0.** A wallet only receives instant ledger allocations and gives money back by an instant ledger movement (ADR-044). Nothing is ever held, so the balance is the available balance. The field is there so a client does not have to guess.
   5. **Linked rule and recent activity.** The one rule for this wallet (one rule per destination, FR-14) is returned whole or `null`. Recent activity is the latest 10 transactions for the wallet, from the same query as `/transactions?destination_id=`; the full history is that endpoint.
 - **Refused:** storing running totals on the wallet row (a second number that can drift from the ledger); returning the full history in the detail response (the paged endpoint already does that); capping the progress at 100%.
-- **Not covered:** the same detail view for beneficiaries (FR-13) and rules (FR-17), which have no `GET /{id}` yet; they are the next two patches in this series.
+- **Not covered:** the same detail view for beneficiaries (FR-13, ADR-046) and rules (FR-17), which has no `GET /{id}` yet; it is the last patch in this series.
 - **Trade-off accepted:** the detail makes two reads, the catalog read and the transaction list, so the activity is a moment newer or older than the totals in the rare case a move lands between them. Each part is exact on its own, and the activity is labelled recent, not a statement.
+
+## ADR-046: Beneficiary detail view (FR-13)
+
+FR-13 asks for a beneficiary's details, its linked rule, recent transfers and a way into each transfer and receipt. The API had the list, create, edit and delete, but no way to read one beneficiary.
+
+- **Decision:**
+  1. **`GET /beneficiaries/{id}`** behind the same ownership check as the edit and delete routes: not the caller's, deleted or unknown is 404, audited.
+  2. **The account number stays masked** (last four, as in the list). The encrypted number never leaves the store, and the detail returns nothing the list does not, plus the rule, the transfers and one flag.
+  3. **Linked rule:** the one rule that pays this beneficiary (one rule per destination, FR-14) or `null`, so a client can offer "create a rule" or "reconfigure". The lookup is the same helper the wallet detail uses, so the two cannot drift.
+  4. **Recent transfers:** the latest 10 for the beneficiary, from the same query as `/transactions?destination_id=`, through a helper shared with the wallet detail. Each opens through `/transactions/{id}` and its receipt, which already exist.
+  5. **`transfer_in_progress`:** true while a transfer to the beneficiary is being paid out. It is the check the edit and delete already make, shown so a client can grey the buttons instead of learning from a 409.
+  6. **No wallet balance and no verification section**, as FR-13 says. A beneficiary is an external bank account, not a wallet.
+- **Refused:** returning the full account number to "reveal" it (it would make the detail a way to read stored account numbers); copying the wallet detail's code (two helpers are shared instead); a total-sent figure (the transaction list already answers it, and FR-13 does not ask for one).
+- **Trade-off accepted:** as with the wallet detail, two reads (the catalog read and the transaction list), so the transfers can be a moment newer than the flag.

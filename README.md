@@ -124,7 +124,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `GET /notifications`, `POST /notifications/{id}/read` | in-app notifications |
 | `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
 | `GET`/`POST /wallets`, `GET`/`PATCH`/`DELETE /wallets/{id}` | wallets; the detail view has ledger totals, target progress, the linked rule and recent activity |
-| `GET`/`POST /beneficiaries`, `PATCH`/`DELETE /beneficiaries/{id}` | beneficiaries (account numbers masked) |
+| `GET`/`POST /beneficiaries`, `GET`/`PATCH`/`DELETE /beneficiaries/{id}` | beneficiaries (account numbers masked); the detail view has the linked rule and recent transfers |
 | `GET`/`POST /rules`, `PATCH`/`DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause` | split rules; activation needs approved KYC |
 
 Session cookie `paysplit_session`; bodies are JSON; amounts are integer kobo; percentages are basis points; errors are `{"error": "<code>", ...}`.

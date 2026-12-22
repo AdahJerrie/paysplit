@@ -2209,6 +2209,79 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
   /beneficiaries/{id}:
+    get:
+      tags:
+      - Beneficiaries
+      summary: Beneficiary detail with the linked rule and recent transfers
+      operationId: get_beneficiaries_id
+      description: PRD FR-13. The saved details with the account number masked (the full number is never returned), the
+        date added, the one rule that pays this beneficiary (or null, so the client can offer to create one) and the
+        latest 10 transfers to it (`recent_transfers`, same shape as `/transactions`; `GET /transactions?destination_id=`
+        pages through the rest, and each transfer opens through `/transactions/{id}` and its receipt).
+        `transfer_in_progress` is true while a transfer to this beneficiary is being paid out, which is when an edit or a
+        delete is refused. There is no wallet balance and no verification section, as FR-13 says. A beneficiary that is
+        not yours, was deleted or does not exist is 404.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  beneficiary:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+                      category:
+                        type: string
+                      bank_code:
+                        type: string
+                      bank_name:
+                        type: string
+                      account_number:
+                        type: string
+                        description: masked
+                      account_name:
+                        type: string
+                      narration:
+                        type: string
+                      created_at:
+                        type: string
+                        format: date-time
+                      transfer_in_progress:
+                        type: boolean
+                  rule:
+                    type: object
+                    nullable: true
+                    description: the rule that pays this beneficiary, same shape as `GET /rules` items
+                  recent_transfers:
+                    type: array
+                    items:
+                      type: object
+                      description: same shape as `/transactions` items
+        '401':
+          description: unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not found (also for another user's beneficiary)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     patch:
       tags:
       - Beneficiaries
