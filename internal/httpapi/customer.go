@@ -21,6 +21,7 @@ type Catalog interface {
 
 	CreateBeneficiary(ctx context.Context, p identity.Principal, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
 	ListBeneficiaries(ctx context.Context, p identity.Principal) ([]catalog.Beneficiary, error)
+	GetBeneficiary(ctx context.Context, p identity.Principal, id string) (catalog.BeneficiaryDetail, error)
 	UpdateBeneficiary(ctx context.Context, p identity.Principal, id string, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
 	DeleteBeneficiary(ctx context.Context, p identity.Principal, id string) error
 
@@ -41,6 +42,7 @@ func (h *handlers) customerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /beneficiaries", h.require(h.listBeneficiaries))
 	mux.HandleFunc("POST /beneficiaries", h.require(h.createBeneficiary))
+	mux.HandleFunc("GET /beneficiaries/{id}", h.require(h.getBeneficiary))
 	mux.HandleFunc("PATCH /beneficiaries/{id}", h.require(h.updateBeneficiary))
 	mux.HandleFunc("DELETE /beneficiaries/{id}", h.require(h.deleteBeneficiary))
 
@@ -167,9 +169,9 @@ func (h *handlers) listWallets(w http.ResponseWriter, r *http.Request, p identit
 	writeJSON(w, http.StatusOK, map[string]any{"wallets": out})
 }
 
-// recentWalletActivity is how many of a wallet's latest transactions the detail
-// view carries; GET /transactions?destination_id= has the rest.
-const recentWalletActivity = 10
+// recentDetailActivity is how many of the latest transactions a wallet or
+// beneficiary detail view carries; GET /transactions?destination_id= has the rest.
+const recentDetailActivity = 10
 
 // walletDetailJSON is the wallet detail (PRD FR-10). pending_kobo is always 0:
 // a wallet only receives instant ledger allocations, so nothing is held, and
@@ -195,23 +197,65 @@ func (h *handlers) getWallet(w http.ResponseWriter, r *http.Request, p identity.
 	if bps, ok := d.TargetProgressBPS(); ok {
 		j.TargetProgressBPS = &bps
 	}
-	var rule *ruleJSON
-	if d.Rule != nil {
-		rv := ruleView(*d.Rule)
-		rule = &rv
+	activity, err := h.recentTransactions(r.Context(), p, d.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
 	}
-	activity := []transactionJSON{}
-	if h.Transactions != nil {
-		pg, err := h.Transactions.List(r.Context(), p, transactions.Filter{DestinationID: d.ID}, recentWalletActivity, 0)
-		if err != nil {
-			h.fail(w, r, err)
-			return
-		}
-		for _, t := range pg.Items {
-			activity = append(activity, toTransactionJSON(t))
-		}
+	writeJSON(w, http.StatusOK, map[string]any{"wallet": j, "rule": linkedRule(d.Rule), "recent_activity": activity})
+}
+
+// linkedRule is the rule a detail view shows, or nil (JSON null) when there is none.
+func linkedRule(r *catalog.Rule) *ruleJSON {
+	if r == nil {
+		return nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"wallet": j, "rule": rule, "recent_activity": activity})
+	v := ruleView(*r)
+	return &v
+}
+
+// recentTransactions is the latest transactions of one wallet or beneficiary for
+// a detail view: an empty list, never null, and empty when no transaction
+// service is wired. GET /transactions?destination_id= pages through the rest.
+func (h *handlers) recentTransactions(ctx context.Context, p identity.Principal, destinationID string) ([]transactionJSON, error) {
+	out := []transactionJSON{}
+	if h.Transactions == nil {
+		return out, nil
+	}
+	pg, err := h.Transactions.List(ctx, p, transactions.Filter{DestinationID: destinationID}, recentDetailActivity, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range pg.Items {
+		out = append(out, toTransactionJSON(t))
+	}
+	return out, nil
+}
+
+// beneficiaryDetailJSON is the beneficiary detail (PRD FR-13). The account
+// number is masked as everywhere else. There is no wallet balance and no
+// verification section, as FR-13 says.
+type beneficiaryDetailJSON struct {
+	beneficiaryJSON
+	TransferInProgress bool `json:"transfer_in_progress"`
+}
+
+func (h *handlers) getBeneficiary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	d, err := h.Catalog.GetBeneficiary(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	transfers, err := h.recentTransactions(r.Context(), p, d.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"beneficiary":      beneficiaryDetailJSON{beneficiaryJSON: beneficiaryView(d.Beneficiary), TransferInProgress: d.TransferInProgress},
+		"rule":             linkedRule(d.Rule),
+		"recent_transfers": transfers,
+	})
 }
 
 func (h *handlers) createWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {
