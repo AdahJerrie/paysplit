@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -843,5 +844,133 @@ func TestBeneficiaryDetailRefusals(t *testing.T) {
 	}
 	if _, err := e.svc.GetBeneficiary(ctx, e.me, b.ID); !errors.Is(err, access.ErrNotFound) {
 		t.Fatalf("a deleted beneficiary: %v", err)
+	}
+}
+
+func codes(bs []catalog.Blocker) []string {
+	out := []string{}
+	for _, b := range bs {
+		out = append(out, b.Code)
+	}
+	return out
+}
+
+func TestRuleDetailSaysWhetherTheRuleCanRunAndWhatStopsIt(t *testing.T) {
+	run := func(status, reason string) catalog.RuleRun {
+		return catalog.RuleRun{ExecutionID: "e", CreditID: "c", Status: status, SkipReason: reason, RequestedKobo: 100, AvailableKobo: 50}
+	}
+	tests := []struct {
+		name      string
+		activate  bool
+		pause     bool
+		kyc       kyc.Status
+		unverif   bool
+		runs      []catalog.RuleRun
+		want      []string
+		operating bool
+	}{
+		{"active, approved, no runs yet", true, false, kyc.Approved, false, nil, []string{}, true},
+		{"active and last run paid", true, false, kyc.Approved, false, []catalog.RuleRun{run("successful", "")}, []string{}, true},
+		{"last run still pending is not a problem", true, false, kyc.Approved, false, []catalog.RuleRun{run("pending", "")}, []string{}, true},
+		{"draft", false, false, kyc.Approved, false, nil, []string{"rule_draft"}, false},
+		{"paused ignores an old failure", true, true, kyc.Approved, false, []catalog.RuleRun{run("failed", "")}, []string{"rule_paused"}, false},
+		{"kyc not approved", true, false, kyc.PendingReview, false, nil, []string{"kyc_not_approved"}, false},
+		{"email not verified", true, false, kyc.Approved, true, nil, []string{"email_not_verified"}, false},
+		{"skipped for funds", true, false, kyc.Approved, false, []catalog.RuleRun{run("skipped_insufficient_funds", "insufficient_funds")}, []string{"last_run_skipped_insufficient_funds"}, false},
+		{"skipped, saved before the reason existed", true, false, kyc.Approved, false, []catalog.RuleRun{run("skipped_insufficient_funds", "")}, []string{"last_run_skipped_insufficient_funds"}, false},
+		{"skipped for the transfer limit", true, false, kyc.Approved, false, []catalog.RuleRun{run("skipped_insufficient_funds", "transfer_limit")}, []string{"last_run_skipped_transfer_limit"}, false},
+		{"failed", true, false, kyc.Approved, false, []catalog.RuleRun{run("failed", "")}, []string{"last_run_failed"}, false},
+		{"reversed", true, false, kyc.Approved, false, []catalog.RuleRun{run("reversed", "")}, []string{"last_run_reversed"}, false},
+		{"only the latest run counts", true, false, kyc.Approved, false, []catalog.RuleRun{run("successful", ""), run("failed", "")}, []string{}, true},
+		{"a draft with kyc missing says both", false, false, kyc.NotStarted, false, nil, []string{"rule_draft", "kyc_not_approved"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := context.Background()
+			w := e.wallet(t, e.me, "Rent")
+			r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.activate {
+				if _, err := e.svc.ActivateRule(ctx, e.me, r.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.pause {
+				if _, err := e.svc.PauseRule(ctx, e.me, r.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.kyc.status = tc.kyc
+			p := e.me
+			p.EmailVerified = !tc.unverif
+			e.db.SetRuns(r.ID, tc.runs...)
+
+			d, err := e.svc.GetRule(ctx, p, r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := codes(d.Blockers); !reflect.DeepEqual(got, tc.want) || d.Operational != tc.operating {
+				t.Fatalf("blockers %v operational %v, want %v %v", got, d.Operational, tc.want, tc.operating)
+			}
+			if d.ID != r.ID || d.DestinationName != "Rent" {
+				t.Fatalf("%+v", d)
+			}
+			for _, b := range d.Blockers {
+				if b.Message == "" {
+					t.Fatalf("blocker %s has no message", b.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestRuleDetailNamesABeneficiaryDestinationAndCapsTheRuns(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mum")
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationBeneficiary, b.ID, 10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []catalog.RuleRun
+	for i := 0; i < 15; i++ {
+		runs = append(runs, catalog.RuleRun{ExecutionID: "e", Status: "successful"})
+	}
+	e.db.SetRuns(r.ID, runs...)
+	d, err := e.svc.GetRule(ctx, e.me, r.ID)
+	if err != nil || d.DestinationName != "Mum" || len(d.Runs) != catalog.RecentRuleRuns {
+		t.Fatalf("%+v %v", d, err)
+	}
+}
+
+func TestRuleDetailRefusals(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Rent")
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetRule(ctx, identity.Principal{}, r.ID); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("no session: %v", err)
+	}
+	before := len(e.log.events)
+	if _, err := e.svc.GetRule(ctx, e.as("u2"), r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("another user's rule: %v", err)
+	}
+	if len(e.log.events) != before+1 {
+		t.Fatalf("the refused read was not audited: %v", e.log.actions())
+	}
+	if _, err := e.svc.GetRule(ctx, e.me, "no-such-rule"); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("missing rule: %v", err)
+	}
+	if err := e.svc.DeleteRule(ctx, e.me, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetRule(ctx, e.me, r.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("a deleted rule: %v", err)
 	}
 }

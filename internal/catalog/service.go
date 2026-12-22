@@ -12,6 +12,7 @@ import (
 	"paysplit/internal/allocation"
 	"paysplit/internal/audit"
 	"paysplit/internal/identity"
+	"paysplit/internal/kyc"
 	"paysplit/internal/money"
 	"paysplit/internal/payment"
 	"paysplit/internal/secret"
@@ -604,6 +605,98 @@ func (s *Service) DeleteRule(ctx context.Context, p identity.Principal, id strin
 	}
 	s.record(ctx, p, audit.RuleDeleted, audit.Meta{"rule_id": id})
 	return nil
+}
+
+// RecentRuleRuns is how many of a rule's latest runs the detail carries.
+const RecentRuleRuns = 10
+
+// GetRule is the rule detail (PRD FR-17). It reads only: no lock, no change.
+// It says whether the rule can run now. A paused or draft rule, an unverified
+// email, KYC that is not approved, and a last run that was skipped, failed or
+// reversed each add a blocker, so an active rule that cannot pay is not shown
+// as working. Someone else's rule looks missing, and the attempt is audited.
+func (s *Service) GetRule(ctx context.Context, p identity.Principal, id string) (RuleDetail, error) {
+	if err := signedIn(p); err != nil {
+		return RuleDetail{}, err
+	}
+	var out RuleDetail
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		r, err := tx.GetRule(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "rule", r.UserID); err != nil {
+			return err
+		}
+		runs, err := tx.RuleRuns(ctx, p.UserID, id, RecentRuleRuns)
+		if err != nil {
+			return err
+		}
+		name, err := s.destinationName(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		out = RuleDetail{Rule: r, DestinationName: name, Runs: runs}
+		return nil
+	})
+	if err != nil {
+		return RuleDetail{}, err
+	}
+	// The KYC status comes from its own store, so it is read after the
+	// transaction closes. It fails closed: an unreadable status is an error.
+	st, err := s.Guard.KYC.Status(ctx, p.UserID)
+	if err != nil {
+		return RuleDetail{}, fmt.Errorf("read kyc status: %w", err)
+	}
+	out.Blockers = ruleBlockers(out.Rule, out.Runs, p.EmailVerified, st)
+	out.Operational = out.Status == RuleActive && len(out.Blockers) == 0
+	return out, nil
+}
+
+func (s *Service) destinationName(ctx context.Context, tx Tx, r Rule) (string, error) {
+	switch r.DestinationType {
+	case allocation.DestinationWallet:
+		w, err := tx.GetWallet(ctx, r.DestinationID)
+		return w.Name, err
+	case allocation.DestinationBeneficiary:
+		b, err := tx.GetBeneficiary(ctx, r.DestinationID)
+		return b.Name, err
+	}
+	return "", nil
+}
+
+// ruleBlockers lists what keeps a rule from fully working. runs is newest
+// first. Only an active rule is judged by its last run: a paused rule runs
+// nothing, so its old failures say nothing about now.
+func ruleBlockers(r Rule, runs []RuleRun, emailVerified bool, st kyc.Status) []Blocker {
+	var out []Blocker
+	switch r.Status {
+	case RuleDraft:
+		out = append(out, Blocker{"rule_draft", "this rule is a draft and runs only after you activate it"})
+	case RulePaused:
+		out = append(out, Blocker{"rule_paused", "this rule is paused; resume it to run on the next salary"})
+	}
+	if !emailVerified {
+		out = append(out, Blocker{"email_not_verified", "verify your email address to send money"})
+	}
+	if !kyc.CanDisburse(st) {
+		out = append(out, Blocker{"kyc_not_approved", access.NextStep(st)})
+	}
+	if r.Status == RuleActive && len(runs) > 0 {
+		switch last := runs[0]; last.Status {
+		case "skipped_insufficient_funds":
+			if last.SkipReason == "transfer_limit" {
+				out = append(out, Blocker{"last_run_skipped_transfer_limit", "the last run was skipped because it passed a transfer limit"})
+			} else {
+				out = append(out, Blocker{"last_run_skipped_insufficient_funds", "the last run was skipped because there was not enough money"})
+			}
+		case "failed":
+			out = append(out, Blocker{"last_run_failed", "the last transfer failed and the money returned to your salary account"})
+		case "reversed":
+			out = append(out, Blocker{"last_run_reversed", "the last transfer was paid and then reversed by the bank"})
+		}
+	}
+	return out
 }
 
 // ownRule locks the user's catalog, loads the rule and checks it is theirs.

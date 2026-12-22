@@ -138,6 +138,38 @@ type Beneficiary struct {
 // MaskedAccount is what API responses show.
 func (b Beneficiary) MaskedAccount() string { return secret.Mask(b.AccountLast4) }
 
+// RuleRun is one time a rule was evaluated for a salary credit (an execution
+// line). Status is the line's stored status; SkipReason says why a skipped line
+// was skipped. TransactionID is empty for a skipped line, which moved no money
+// and so has no transaction. Deleting a rule never removes its runs.
+type RuleRun struct {
+	ExecutionID   string
+	CreditID      string
+	TransactionID string
+	Status        string
+	SkipReason    string
+	RequestedKobo int64
+	AvailableKobo int64
+	At            time.Time
+}
+
+// Blocker is one reason a rule is not fully operational right now.
+type Blocker struct {
+	Code    string
+	Message string
+}
+
+// RuleDetail is one rule as the detail view shows it (PRD FR-17): the whole
+// configuration, where it pays, whether it can run and what stops it, and its
+// latest runs. Operational is true only for an active rule with no blocker.
+type RuleDetail struct {
+	Rule
+	DestinationName string
+	Operational     bool
+	Blockers        []Blocker
+	Runs            []RuleRun
+}
+
 // BeneficiaryDetail is one beneficiary as the detail view shows it (PRD FR-13).
 // Rule is the one rule that pays this beneficiary, nil when there is none.
 // TransferInProgress is true while a transfer to it is being paid out, which is
@@ -223,6 +255,8 @@ type Tx interface {
 
 	InsertRule(ctx context.Context, r Rule) (Rule, error) // ErrDuplicateDestination
 	GetRule(ctx context.Context, id string) (Rule, error)
+	// RuleRuns is the latest runs of one rule for this user, newest first.
+	RuleRuns(ctx context.Context, userID, ruleID string, limit int) ([]RuleRun, error)
 	ListRules(ctx context.Context, userID string) ([]Rule, error)
 	UpdateRule(ctx context.Context, r Rule) error // everything except identity; includes Status
 	DeleteRule(ctx context.Context, id string) error
