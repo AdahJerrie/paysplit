@@ -22,6 +22,7 @@ type Catalog interface {
 	CreateBeneficiary(ctx context.Context, p identity.Principal, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
 	ListBeneficiaries(ctx context.Context, p identity.Principal) ([]catalog.Beneficiary, error)
 	GetBeneficiary(ctx context.Context, p identity.Principal, id string) (catalog.BeneficiaryDetail, error)
+	GetRule(ctx context.Context, p identity.Principal, id string) (catalog.RuleDetail, error)
 	UpdateBeneficiary(ctx context.Context, p identity.Principal, id string, in catalog.BeneficiaryInput) (catalog.Beneficiary, error)
 	DeleteBeneficiary(ctx context.Context, p identity.Principal, id string) error
 
@@ -48,6 +49,7 @@ func (h *handlers) customerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /rules", h.require(h.listRules))
 	mux.HandleFunc("POST /rules", h.require(h.createRule))
+	mux.HandleFunc("GET /rules/{id}", h.require(h.getRule))
 	mux.HandleFunc("PATCH /rules/{id}", h.require(h.updateRule))
 	mux.HandleFunc("POST /rules/{id}/activate", h.require(h.activateRule))
 	mux.HandleFunc("POST /rules/{id}/pause", h.require(h.pauseRule))
@@ -358,6 +360,57 @@ func (h *handlers) listRules(w http.ResponseWriter, r *http.Request, p identity.
 		out = append(out, ruleView(v))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": out})
+}
+
+type blockerJSON struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ruleDetailJSON is the rule with where it pays and whether it can run (FR-17).
+// Operational is false for a draft or paused rule and for an active rule that
+// something is stopping; blockers say what.
+type ruleDetailJSON struct {
+	ruleJSON
+	DestinationName string        `json:"destination_name"`
+	Operational     bool          `json:"operational"`
+	Blockers        []blockerJSON `json:"blockers"`
+}
+
+type ruleRunJSON struct {
+	ExecutionID   string    `json:"execution_id"`
+	CreditID      string    `json:"credit_id"`
+	TransactionID string    `json:"transaction_id,omitempty"` // none for a skipped run: no money moved
+	Status        string    `json:"status"`
+	SkipReason    string    `json:"skip_reason,omitempty"`
+	RequestedKobo int64     `json:"requested_kobo"`
+	AvailableKobo int64     `json:"available_kobo"`
+	At            time.Time `json:"at"`
+}
+
+func (h *handlers) getRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	d, err := h.Catalog.GetRule(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	blockers := make([]blockerJSON, 0, len(d.Blockers))
+	for _, b := range d.Blockers {
+		blockers = append(blockers, blockerJSON{Code: b.Code, Message: b.Message})
+	}
+	runs := make([]ruleRunJSON, 0, len(d.Runs))
+	for _, u := range d.Runs {
+		reason := u.SkipReason
+		if u.Status == "skipped_insufficient_funds" && reason == "" {
+			reason = "insufficient_funds" // saved before the reason existed
+		}
+		runs = append(runs, ruleRunJSON{ExecutionID: u.ExecutionID, CreditID: u.CreditID, TransactionID: u.TransactionID, Status: u.Status,
+			SkipReason: reason, RequestedKobo: u.RequestedKobo, AvailableKobo: u.AvailableKobo, At: u.At})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rule":        ruleDetailJSON{ruleJSON: ruleView(d.Rule), DestinationName: d.DestinationName, Operational: d.Operational, Blockers: blockers},
+		"recent_runs": runs,
+	})
 }
 
 func (h *handlers) createRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
