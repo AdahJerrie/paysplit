@@ -139,6 +139,14 @@ func (t *catalogTx) WalletBalance(ctx context.Context, id string) (money.Kobo, e
 	return AccountBalance(ctx, t.tx, id)
 }
 
+func (t *catalogTx) WalletTotals(ctx context.Context, id string) (catalog.WalletTotals, error) {
+	r, err := t.q.GetWalletTotals(ctx, id)
+	if err != nil {
+		return catalog.WalletTotals{}, fmt.Errorf("wallet totals %s: %w", id, err)
+	}
+	return catalog.WalletTotals{Allocated: money.Kobo(r.Allocated), MovedBack: money.Kobo(r.MovedBack), Balance: money.Kobo(r.Balance)}, nil
+}
+
 func (t *catalogTx) DeleteWallet(ctx context.Context, id string) error {
 	return t.q.SoftDeleteWallet(ctx, id)
 }

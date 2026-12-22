@@ -16,6 +16,18 @@ ON CONFLICT DO NOTHING;
 -- name: GetProviderFeesAccountID :one
 SELECT id FROM ledger_accounts WHERE kind = 'provider_fees';
 
+-- name: GetWalletTotals :one
+-- What a wallet took in from salary splits, what went back to the salary
+-- account, and its balance, all from one statement so the three agree. A wallet
+-- is a liability, so its balance is credits minus debits.
+SELECT COALESCE(sum(p.amount_kobo) FILTER (WHERE j.event = 'wallet_allocation' AND p.direction = 'credit'), 0)::bigint AS allocated,
+       COALESCE(sum(p.amount_kobo) FILTER (WHERE j.event = 'wallet_to_salary' AND p.direction = 'debit'), 0)::bigint  AS moved_back,
+       (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+        - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint                              AS balance
+  FROM postings p
+  JOIN journals j ON j.id = p.journal_id
+ WHERE p.account_id = $1;
+
 -- name: GetPSPAccountID :one
 SELECT id FROM ledger_accounts WHERE kind = 'psp_clearing';
 

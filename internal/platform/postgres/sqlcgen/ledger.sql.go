@@ -76,6 +76,32 @@ func (q *Queries) GetPSPAccountID(ctx context.Context) (string, error) {
 	return id, err
 }
 
+const getWalletTotals = `-- name: GetWalletTotals :one
+SELECT COALESCE(sum(p.amount_kobo) FILTER (WHERE j.event = 'wallet_allocation' AND p.direction = 'credit'), 0)::bigint AS allocated,
+       COALESCE(sum(p.amount_kobo) FILTER (WHERE j.event = 'wallet_to_salary' AND p.direction = 'debit'), 0)::bigint  AS moved_back,
+       (COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'credit'), 0)
+        - COALESCE(sum(p.amount_kobo) FILTER (WHERE p.direction = 'debit'), 0))::bigint                              AS balance
+  FROM postings p
+  JOIN journals j ON j.id = p.journal_id
+ WHERE p.account_id = $1
+`
+
+type GetWalletTotalsRow struct {
+	Allocated int64
+	MovedBack int64
+	Balance   int64
+}
+
+// What a wallet took in from salary splits, what went back to the salary
+// account, and its balance, all from one statement so the three agree. A wallet
+// is a liability, so its balance is credits minus debits.
+func (q *Queries) GetWalletTotals(ctx context.Context, accountID string) (GetWalletTotalsRow, error) {
+	row := q.db.QueryRow(ctx, getWalletTotals, accountID)
+	var i GetWalletTotalsRow
+	err := row.Scan(&i.Allocated, &i.MovedBack, &i.Balance)
+	return i, err
+}
+
 const insertAccount = `-- name: InsertAccount :one
 INSERT INTO ledger_accounts (user_id, kind, normal)
 VALUES ($1, $2, $3)
