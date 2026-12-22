@@ -21,7 +21,9 @@ type data struct {
 	Rules         map[string]catalog.Rule
 	deleted       map[string]bool
 	Balances      map[string]money.Kobo
-	Pending       map[string]bool // beneficiary id -> transfer in progress
+	Allocated     map[string]money.Kobo // wallet id -> total split into it
+	MovedBack     map[string]money.Kobo // wallet id -> total moved back to salary
+	Pending       map[string]bool       // beneficiary id -> transfer in progress
 	LastSalary    map[string]money.Kobo
 	Outbox        []catalog.OutboxMessage
 	seq           int
@@ -30,7 +32,7 @@ type data struct {
 func newData() *data {
 	return &data{Wallets: map[string]catalog.Wallet{}, Beneficiaries: map[string]catalog.Beneficiary{},
 		AccountEnc: map[string]string{}, Rules: map[string]catalog.Rule{}, deleted: map[string]bool{},
-		Balances: map[string]money.Kobo{}, Pending: map[string]bool{}, LastSalary: map[string]money.Kobo{}}
+		Balances: map[string]money.Kobo{}, Allocated: map[string]money.Kobo{}, MovedBack: map[string]money.Kobo{}, Pending: map[string]bool{}, LastSalary: map[string]money.Kobo{}}
 }
 
 func (d *data) clone() *data {
@@ -54,6 +56,12 @@ func (d *data) clone() *data {
 	for k, v := range d.Balances {
 		c.Balances[k] = v
 	}
+	for k, v := range d.Allocated {
+		c.Allocated[k] = v
+	}
+	for k, v := range d.MovedBack {
+		c.MovedBack[k] = v
+	}
 	for k, v := range d.Pending {
 		c.Pending[k] = v
 	}
@@ -73,7 +81,13 @@ type DB struct {
 
 func New() *DB { return &DB{d: newData()} }
 
-func (db *DB) SetBalance(walletID string, k money.Kobo)  { db.d.Balances[walletID] = k }
+func (db *DB) SetBalance(walletID string, k money.Kobo) { db.d.Balances[walletID] = k }
+
+// SetTotals sets what a wallet took in from splits and what was moved back;
+// the balance is SetBalance.
+func (db *DB) SetTotals(walletID string, allocated, movedBack money.Kobo) {
+	db.d.Allocated[walletID], db.d.MovedBack[walletID] = allocated, movedBack
+}
 func (db *DB) SetLastSalary(userID string, k money.Kobo) { db.d.LastSalary[userID] = k }
 func (db *DB) SetPending(benID string, v bool)           { db.d.Pending[benID] = v }
 func (db *DB) Rule(id string) catalog.Rule               { return db.d.Rules[id] }
@@ -162,6 +176,9 @@ func (t *tx) UpdateWallet(_ context.Context, w catalog.Wallet) error {
 }
 func (t *tx) WalletBalance(_ context.Context, id string) (money.Kobo, error) {
 	return t.d.Balances[id], nil
+}
+func (t *tx) WalletTotals(_ context.Context, id string) (catalog.WalletTotals, error) {
+	return catalog.WalletTotals{Allocated: t.d.Allocated[id], MovedBack: t.d.MovedBack[id], Balance: t.d.Balances[id]}, nil
 }
 func (t *tx) DeleteWallet(_ context.Context, id string) error { t.d.deleted[id] = true; return nil }
 

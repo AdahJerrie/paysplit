@@ -135,6 +135,44 @@ func (s *Service) ListWallets(ctx context.Context, p identity.Principal) ([]Wall
 	return out, err
 }
 
+// GetWallet is the wallet detail (PRD FR-10): the wallet, what salary splits put
+// in, what was moved back, the balance, and the rule that feeds it. The totals
+// and the balance come from one ledger statement. Someone else's wallet looks
+// missing, and the attempt is audited.
+func (s *Service) GetWallet(ctx context.Context, p identity.Principal, id string) (WalletDetail, error) {
+	if err := signedIn(p); err != nil {
+		return WalletDetail{}, err
+	}
+	var out WalletDetail
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		w, err := tx.GetWallet(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "wallet", w.UserID); err != nil {
+			return err
+		}
+		totals, err := tx.WalletTotals(ctx, id)
+		if err != nil {
+			return err
+		}
+		rules, err := tx.ListRules(ctx, p.UserID)
+		if err != nil {
+			return err
+		}
+		out = WalletDetail{Wallet: w, WalletTotals: totals}
+		for i := range rules {
+			if rules[i].DestinationType == allocation.DestinationWallet && rules[i].DestinationID == id {
+				r := rules[i]
+				out.Rule = &r
+				break
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (s *Service) UpdateWallet(ctx context.Context, p identity.Principal, id string, in WalletInput) (Wallet, error) {
 	if err := signedIn(p); err != nil {
 		return Wallet{}, err

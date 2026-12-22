@@ -7,6 +7,8 @@ package catalog
 import (
 	"context"
 	"errors"
+	"math"
+	"math/big"
 	"time"
 
 	"paysplit/internal/allocation"
@@ -80,6 +82,41 @@ type Wallet struct {
 type WalletView struct {
 	Wallet
 	Balance money.Kobo
+}
+
+// WalletTotals is what the ledger says about one wallet, read in one statement
+// so the three numbers agree: what salary splits put in, what the user moved
+// back to the salary account, and the balance.
+type WalletTotals struct {
+	Allocated money.Kobo
+	MovedBack money.Kobo
+	Balance   money.Kobo
+}
+
+// WalletDetail is one wallet as the detail view shows it (PRD FR-10). Rule is
+// the one rule that sends money here, nil when there is none.
+type WalletDetail struct {
+	Wallet
+	WalletTotals
+	Rule *Rule
+}
+
+// TargetProgressBPS is the balance against the target in basis points (5000 is
+// half way), and false when no target is set. It can pass 10000: the target is
+// informational, it does not cap or lock anything.
+func (d WalletDetail) TargetProgressBPS() (int64, bool) {
+	if d.Target <= 0 {
+		return 0, false
+	}
+	if d.Balance <= 0 {
+		return 0, true
+	}
+	n := new(big.Int).Mul(big.NewInt(int64(d.Balance)), big.NewInt(10_000))
+	n.Quo(n, big.NewInt(int64(d.Target)))
+	if !n.IsInt64() {
+		return math.MaxInt64, true
+	}
+	return n.Int64(), true
 }
 
 // Beneficiary is a bank account the user pays. The account number is never in
@@ -162,6 +199,8 @@ type Tx interface {
 	ListWallets(ctx context.Context, userID string) ([]WalletView, error)
 	UpdateWallet(ctx context.Context, w Wallet) error
 	WalletBalance(ctx context.Context, id string) (money.Kobo, error)
+	// WalletTotals reads a wallet's allocated, moved-back and balance totals from the ledger.
+	WalletTotals(ctx context.Context, id string) (WalletTotals, error)
 	DeleteWallet(ctx context.Context, id string) error
 
 	InsertBeneficiary(ctx context.Context, b Beneficiary, accountEnc string) error
