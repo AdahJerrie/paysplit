@@ -21,9 +21,10 @@ type data struct {
 	Rules         map[string]catalog.Rule
 	deleted       map[string]bool
 	Balances      map[string]money.Kobo
-	Allocated     map[string]money.Kobo // wallet id -> total split into it
-	MovedBack     map[string]money.Kobo // wallet id -> total moved back to salary
-	Pending       map[string]bool       // beneficiary id -> transfer in progress
+	Allocated     map[string]money.Kobo        // wallet id -> total split into it
+	MovedBack     map[string]money.Kobo        // wallet id -> total moved back to salary
+	Pending       map[string]bool              // beneficiary id -> transfer in progress
+	Runs          map[string][]catalog.RuleRun // rule id -> runs, newest first
 	LastSalary    map[string]money.Kobo
 	Outbox        []catalog.OutboxMessage
 	seq           int
@@ -32,7 +33,7 @@ type data struct {
 func newData() *data {
 	return &data{Wallets: map[string]catalog.Wallet{}, Beneficiaries: map[string]catalog.Beneficiary{},
 		AccountEnc: map[string]string{}, Rules: map[string]catalog.Rule{}, deleted: map[string]bool{},
-		Balances: map[string]money.Kobo{}, Allocated: map[string]money.Kobo{}, MovedBack: map[string]money.Kobo{}, Pending: map[string]bool{}, LastSalary: map[string]money.Kobo{}}
+		Balances: map[string]money.Kobo{}, Allocated: map[string]money.Kobo{}, MovedBack: map[string]money.Kobo{}, Pending: map[string]bool{}, Runs: map[string][]catalog.RuleRun{}, LastSalary: map[string]money.Kobo{}}
 }
 
 func (d *data) clone() *data {
@@ -65,6 +66,9 @@ func (d *data) clone() *data {
 	for k, v := range d.Pending {
 		c.Pending[k] = v
 	}
+	for k, v := range d.Runs {
+		c.Runs[k] = append([]catalog.RuleRun(nil), v...)
+	}
 	for k, v := range d.LastSalary {
 		c.LastSalary[k] = v
 	}
@@ -88,13 +92,16 @@ func (db *DB) SetBalance(walletID string, k money.Kobo) { db.d.Balances[walletID
 func (db *DB) SetTotals(walletID string, allocated, movedBack money.Kobo) {
 	db.d.Allocated[walletID], db.d.MovedBack[walletID] = allocated, movedBack
 }
-func (db *DB) SetLastSalary(userID string, k money.Kobo) { db.d.LastSalary[userID] = k }
-func (db *DB) SetPending(benID string, v bool)           { db.d.Pending[benID] = v }
-func (db *DB) Rule(id string) catalog.Rule               { return db.d.Rules[id] }
-func (db *DB) Wallet(id string) catalog.Wallet           { return db.d.Wallets[id] }
-func (db *DB) Deleted(id string) bool                    { return db.d.deleted[id] }
-func (db *DB) Ciphertext(benID string) string            { return db.d.AccountEnc[benID] }
-func (db *DB) CountRules() int                           { return len(db.d.Rules) }
+
+// SetRuns sets the runs RuleRuns returns for a rule, newest first.
+func (db *DB) SetRuns(ruleID string, runs ...catalog.RuleRun) { db.d.Runs[ruleID] = runs }
+func (db *DB) SetLastSalary(userID string, k money.Kobo)      { db.d.LastSalary[userID] = k }
+func (db *DB) SetPending(benID string, v bool)                { db.d.Pending[benID] = v }
+func (db *DB) Rule(id string) catalog.Rule                    { return db.d.Rules[id] }
+func (db *DB) Wallet(id string) catalog.Wallet                { return db.d.Wallets[id] }
+func (db *DB) Deleted(id string) bool                         { return db.d.deleted[id] }
+func (db *DB) Ciphertext(benID string) string                 { return db.d.AccountEnc[benID] }
+func (db *DB) CountRules() int                                { return len(db.d.Rules) }
 
 // Outbox is what committed transactions queued, in order.
 func (db *DB) Outbox() []catalog.OutboxMessage { return db.d.Outbox }
@@ -179,6 +186,13 @@ func (t *tx) WalletBalance(_ context.Context, id string) (money.Kobo, error) {
 }
 func (t *tx) WalletTotals(_ context.Context, id string) (catalog.WalletTotals, error) {
 	return catalog.WalletTotals{Allocated: t.d.Allocated[id], MovedBack: t.d.MovedBack[id], Balance: t.d.Balances[id]}, nil
+}
+func (t *tx) RuleRuns(_ context.Context, _, ruleID string, limit int) ([]catalog.RuleRun, error) {
+	runs := t.d.Runs[ruleID]
+	if len(runs) > limit {
+		runs = runs[:limit]
+	}
+	return append([]catalog.RuleRun(nil), runs...), nil
 }
 func (t *tx) DeleteWallet(_ context.Context, id string) error { t.d.deleted[id] = true; return nil }
 

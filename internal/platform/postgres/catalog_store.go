@@ -268,6 +268,25 @@ func (t *catalogTx) ListRules(ctx context.Context, userID string) ([]catalog.Rul
 	return out, nil
 }
 
+// RuleRuns reads the latest runs of one rule. A skipped line moved no money, so
+// it has no transaction; every other line is a transaction 'ln_<line id>'.
+func (t *catalogTx) RuleRuns(ctx context.Context, userID, ruleID string, limit int) ([]catalog.RuleRun, error) {
+	rows, err := t.q.ListRuleRuns(ctx, sqlcgen.ListRuleRunsParams{UserID: userID, RuleID: ruleID, RowLimit: int32(limit)})
+	if err != nil {
+		return nil, fmt.Errorf("list rule runs: %w", err)
+	}
+	out := make([]catalog.RuleRun, 0, len(rows))
+	for _, r := range rows {
+		run := catalog.RuleRun{ExecutionID: r.ExecutionID, CreditID: r.CreditID, Status: r.Status, SkipReason: r.SkipReason.String,
+			RequestedKobo: r.RequestedKobo, AvailableKobo: r.AvailableKobo, At: r.At.Time}
+		if r.Status != "skipped_insufficient_funds" {
+			run.TransactionID = "ln_" + r.ID
+		}
+		out = append(out, run)
+	}
+	return out, nil
+}
+
 func (t *catalogTx) UpdateRule(ctx context.Context, r catalog.Rule) error {
 	return t.q.UpdateRule(ctx, sqlcgen.UpdateRuleParams{ID: r.ID, Name: r.Name, Method: string(r.Method),
 		AmountKobo: koboPtr(r.Amount), Bps: bpsPtr(r.BPS), Priority: int32(r.Priority), Status: string(r.Status)})

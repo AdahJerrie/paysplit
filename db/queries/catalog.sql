@@ -77,6 +77,19 @@ SELECT * FROM split_rules WHERE id = $1 AND deleted_at IS NULL;
 -- name: ListRules :many
 SELECT * FROM split_rules WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id;
 
+-- name: ListRuleRuns :many
+-- The latest times a rule was evaluated for one of this user's credits, newest
+-- first. Runs outlive the rule: deleting a rule never removes them. A skipped
+-- line moved no money, so it has no transaction id.
+SELECT l.id, l.execution_id, c.id AS credit_id, l.status, l.skip_reason, l.requested_kobo, l.available_kobo,
+       COALESCE(l.completed_at, l.created_at)::timestamptz AS at
+  FROM execution_lines l
+  JOIN split_executions e ON e.id = l.execution_id
+  JOIN salary_credits c ON c.id = e.salary_credit_id AND c.user_id = sqlc.arg('user_id')
+ WHERE l.rule_id = sqlc.arg('rule_id')
+ ORDER BY COALESCE(l.completed_at, l.created_at) DESC, l.id DESC
+ LIMIT sqlc.arg('row_limit');
+
 -- name: UpdateRule :exec
 UPDATE split_rules
    SET name = sqlc.arg('name'), method = sqlc.arg('method'), amount_kobo = sqlc.narg('amount_kobo'),

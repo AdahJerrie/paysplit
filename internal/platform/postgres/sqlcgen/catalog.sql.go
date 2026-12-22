@@ -323,6 +323,66 @@ func (q *Queries) ListBeneficiaries(ctx context.Context, userID string) ([]Benef
 	return items, nil
 }
 
+const listRuleRuns = `-- name: ListRuleRuns :many
+SELECT l.id, l.execution_id, c.id AS credit_id, l.status, l.skip_reason, l.requested_kobo, l.available_kobo,
+       COALESCE(l.completed_at, l.created_at)::timestamptz AS at
+  FROM execution_lines l
+  JOIN split_executions e ON e.id = l.execution_id
+  JOIN salary_credits c ON c.id = e.salary_credit_id AND c.user_id = $1
+ WHERE l.rule_id = $2
+ ORDER BY COALESCE(l.completed_at, l.created_at) DESC, l.id DESC
+ LIMIT $3
+`
+
+type ListRuleRunsParams struct {
+	UserID   string
+	RuleID   string
+	RowLimit int32
+}
+
+type ListRuleRunsRow struct {
+	ID            string
+	ExecutionID   string
+	CreditID      string
+	Status        string
+	SkipReason    pgtype.Text
+	RequestedKobo int64
+	AvailableKobo int64
+	At            pgtype.Timestamptz
+}
+
+// The latest times a rule was evaluated for one of this user's credits, newest
+// first. Runs outlive the rule: deleting a rule never removes them. A skipped
+// line moved no money, so it has no transaction id.
+func (q *Queries) ListRuleRuns(ctx context.Context, arg ListRuleRunsParams) ([]ListRuleRunsRow, error) {
+	rows, err := q.db.Query(ctx, listRuleRuns, arg.UserID, arg.RuleID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRuleRunsRow
+	for rows.Next() {
+		var i ListRuleRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExecutionID,
+			&i.CreditID,
+			&i.Status,
+			&i.SkipReason,
+			&i.RequestedKobo,
+			&i.AvailableKobo,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRules = `-- name: ListRules :many
 SELECT id, user_id, name, wallet_id, beneficiary_id, method, amount_kobo, bps, priority, status, created_at, updated_at, deleted_at FROM split_rules WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id
 `
