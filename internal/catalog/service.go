@@ -160,14 +160,50 @@ func (s *Service) GetWallet(ctx context.Context, p identity.Principal, id string
 		if err != nil {
 			return err
 		}
-		out = WalletDetail{Wallet: w, WalletTotals: totals}
-		for i := range rules {
-			if rules[i].DestinationType == allocation.DestinationWallet && rules[i].DestinationID == id {
-				r := rules[i]
-				out.Rule = &r
-				break
-			}
+		out = WalletDetail{Wallet: w, WalletTotals: totals, Rule: ruleFor(rules, allocation.DestinationWallet, id)}
+		return nil
+	})
+	return out, err
+}
+
+// ruleFor is the rule that sends money to one destination, nil when there is
+// none. A destination has at most one live rule (FR-14).
+func ruleFor(rules []Rule, dest allocation.DestinationType, id string) *Rule {
+	for i := range rules {
+		if rules[i].DestinationType == dest && rules[i].DestinationID == id {
+			r := rules[i]
+			return &r
 		}
+	}
+	return nil
+}
+
+// GetBeneficiary is the beneficiary detail (PRD FR-13): the saved details with
+// the account number masked, the rule that pays it, and whether a transfer is in
+// progress (when an edit or delete would be refused). Someone else's beneficiary
+// looks missing, and the attempt is audited.
+func (s *Service) GetBeneficiary(ctx context.Context, p identity.Principal, id string) (BeneficiaryDetail, error) {
+	if err := signedIn(p); err != nil {
+		return BeneficiaryDetail{}, err
+	}
+	var out BeneficiaryDetail
+	err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		b, err := tx.GetBeneficiary(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.Guard.Owns(ctx, p, "beneficiary", b.UserID); err != nil {
+			return err
+		}
+		busy, err := tx.BeneficiaryHasPendingTransfer(ctx, id)
+		if err != nil {
+			return err
+		}
+		rules, err := tx.ListRules(ctx, p.UserID)
+		if err != nil {
+			return err
+		}
+		out = BeneficiaryDetail{Beneficiary: b, TransferInProgress: busy, Rule: ruleFor(rules, allocation.DestinationBeneficiary, id)}
 		return nil
 	})
 	return out, err

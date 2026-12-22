@@ -138,6 +138,16 @@ type Beneficiary struct {
 // MaskedAccount is what API responses show.
 func (b Beneficiary) MaskedAccount() string { return secret.Mask(b.AccountLast4) }
 
+// BeneficiaryDetail is one beneficiary as the detail view shows it (PRD FR-13).
+// Rule is the one rule that pays this beneficiary, nil when there is none.
+// TransferInProgress is true while a transfer to it is being paid out, which is
+// when an edit or a delete is refused.
+type BeneficiaryDetail struct {
+	Beneficiary
+	TransferInProgress bool
+	Rule               *Rule
+}
+
 // Rule is one split instruction.
 type Rule struct {
 	ID              string

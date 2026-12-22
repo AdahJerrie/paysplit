@@ -479,3 +479,48 @@ func TestWalletDetailReadsTheLedger(t *testing.T) {
 		}
 	}
 }
+
+// The beneficiary detail reads the real database: the saved details with the
+// account masked, the rule that pays it, and who may see it.
+func TestBeneficiaryDetailReadsTheDatabase(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	b := f.ben(t, p, "Mum")
+
+	d, err := f.svc.GetBeneficiary(f.ctx, p, b.ID)
+	must(t, err)
+	if d.ID != b.ID || d.Name != "Mum" || d.BankName != "GTBank" || d.AccountName != "ADA OBI" || d.MaskedAccount() != "******6789" ||
+		d.Rule != nil || d.TransferInProgress {
+		t.Fatalf("%+v", d)
+	}
+
+	other := f.ben(t, p, "Dad")
+	f.rule(t, p, catalog.RuleInput{Name: "Dad", DestinationType: allocation.DestinationBeneficiary, DestinationID: other.ID,
+		Method: allocation.MethodFixed, Amount: 500_000, Priority: 2})
+	r := f.rule(t, p, catalog.RuleInput{Name: "Mum", DestinationType: allocation.DestinationBeneficiary, DestinationID: b.ID,
+		Method: allocation.MethodFixed, Amount: 1_000_000, Priority: 1})
+	d, err = f.svc.GetBeneficiary(f.ctx, p, b.ID)
+	must(t, err)
+	if d.Rule == nil || d.Rule.ID != r.ID {
+		t.Fatalf("the rule for this beneficiary, not the other one: %+v", d.Rule)
+	}
+
+	// Someone else's beneficiary, one that does not exist and a value that is not
+	// an id all look the same: not found.
+	stranger := f.approved(t)
+	for name, tc := range map[string]struct {
+		who identity.Principal
+		id  string
+	}{"another user": {stranger, b.ID}, "unknown id": {p, "00000000-0000-0000-0000-000000000000"}, "not an id": {p, "null"}} {
+		if _, err := f.svc.GetBeneficiary(f.ctx, tc.who, tc.id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// Once removed it is gone from the detail view too.
+	spare := f.ben(t, p, "Aunt")
+	must(t, f.svc.DeleteBeneficiary(f.ctx, p, spare.ID))
+	if _, err := f.svc.GetBeneficiary(f.ctx, p, spare.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("a deleted beneficiary: %v", err)
+	}
+}

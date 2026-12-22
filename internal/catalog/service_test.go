@@ -790,3 +790,58 @@ func TestTargetProgressBPS(t *testing.T) {
 		})
 	}
 }
+
+func TestBeneficiaryDetailShowsMaskedDetailsTheLinkedRuleAndTransferState(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mum")
+
+	d, err := e.svc.GetBeneficiary(ctx, e.me, b.ID)
+	if err != nil || d.ID != b.ID || d.Name != "Mum" || d.MaskedAccount() != b.MaskedAccount() || d.AccountName != "ADA OBI" || d.Rule != nil || d.TransferInProgress {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if strings.Contains(d.MaskedAccount(), "0123456789") {
+		t.Fatalf("the account number must stay masked: %s", d.MaskedAccount())
+	}
+
+	// A rule that pays this beneficiary is linked; a rule for someone else is not.
+	other := e.ben(t, e.me, "Dad")
+	if _, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationBeneficiary, other.ID, 10, 2)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationBeneficiary, b.ID, 10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.db.SetPending(b.ID, true)
+	d, err = e.svc.GetBeneficiary(ctx, e.me, b.ID)
+	if err != nil || d.Rule == nil || d.Rule.ID != r.ID || !d.TransferInProgress {
+		t.Fatalf("linked rule and transfer state: %+v %v", d, err)
+	}
+}
+
+func TestBeneficiaryDetailRefusals(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b := e.ben(t, e.me, "Mum")
+
+	if _, err := e.svc.GetBeneficiary(ctx, identity.Principal{}, b.ID); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("no session: %v", err)
+	}
+	before := len(e.log.events)
+	if _, err := e.svc.GetBeneficiary(ctx, e.as("u2"), b.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("another user's beneficiary: %v", err)
+	}
+	if len(e.log.events) != before+1 {
+		t.Fatalf("the refused read was not audited: %v", e.log.actions())
+	}
+	if _, err := e.svc.GetBeneficiary(ctx, e.me, "no-such-beneficiary"); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("missing beneficiary: %v", err)
+	}
+	if err := e.svc.DeleteBeneficiary(ctx, e.me, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetBeneficiary(ctx, e.me, b.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("a deleted beneficiary: %v", err)
+	}
+}
