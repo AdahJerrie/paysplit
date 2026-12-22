@@ -73,6 +73,7 @@ type catFake struct {
 	ben       catalog.Beneficiary
 	calls     int
 	wallets   []catalog.WalletView
+	detail    catalog.WalletDetail
 	listRules []catalog.Rule
 }
 
@@ -85,6 +86,10 @@ func (f *catFake) CreateWallet(_ context.Context, p identity.Principal, in catal
 func (f *catFake) ListWallets(_ context.Context, p identity.Principal) ([]catalog.WalletView, error) {
 	f.note(p, "")
 	return f.wallets, f.err
+}
+func (f *catFake) GetWallet(_ context.Context, p identity.Principal, id string) (catalog.WalletDetail, error) {
+	f.note(p, id)
+	return f.detail, f.err
 }
 func (f *catFake) UpdateWallet(_ context.Context, p identity.Principal, id string, in catalog.WalletInput) (catalog.Wallet, error) {
 	f.note(p, id)
@@ -317,7 +322,7 @@ func TestNoSessionMeansNoServiceCall(t *testing.T) {
 	r := newRig(true)
 	for _, c := range []struct{ m, p, b string }{
 		{"POST", "/auth/logout", ""}, {"GET", "/me", ""}, {"GET", "/wallets", ""}, {"POST", "/wallets", `{}`},
-		{"PATCH", "/wallets/w1", `{}`}, {"DELETE", "/wallets/w1", ""},
+		{"GET", "/wallets/w1", ""}, {"PATCH", "/wallets/w1", `{}`}, {"DELETE", "/wallets/w1", ""},
 		{"GET", "/beneficiaries", ""}, {"POST", "/beneficiaries", `{}`}, {"PATCH", "/beneficiaries/b1", `{}`}, {"DELETE", "/beneficiaries/b1", ""},
 		{"GET", "/rules", ""}, {"POST", "/rules", `{}`}, {"PATCH", "/rules/r1", `{}`}, {"DELETE", "/rules/r1", ""},
 		{"POST", "/rules/r1/activate", ""}, {"POST", "/rules/r1/pause", ""},

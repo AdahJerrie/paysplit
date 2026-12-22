@@ -8,12 +8,14 @@ import (
 	"paysplit/internal/allocation"
 	"paysplit/internal/catalog"
 	"paysplit/internal/identity"
+	"paysplit/internal/transactions"
 )
 
 // Catalog is what the customer endpoints need from the catalog service.
 type Catalog interface {
 	CreateWallet(ctx context.Context, p identity.Principal, in catalog.WalletInput) (catalog.Wallet, error)
 	ListWallets(ctx context.Context, p identity.Principal) ([]catalog.WalletView, error)
+	GetWallet(ctx context.Context, p identity.Principal, id string) (catalog.WalletDetail, error)
 	UpdateWallet(ctx context.Context, p identity.Principal, id string, in catalog.WalletInput) (catalog.Wallet, error)
 	DeleteWallet(ctx context.Context, p identity.Principal, id string) error
 
@@ -33,6 +35,7 @@ type Catalog interface {
 func (h *handlers) customerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /wallets", h.require(h.listWallets))
 	mux.HandleFunc("POST /wallets", h.require(h.createWallet))
+	mux.HandleFunc("GET /wallets/{id}", h.require(h.getWallet))
 	mux.HandleFunc("PATCH /wallets/{id}", h.require(h.updateWallet))
 	mux.HandleFunc("DELETE /wallets/{id}", h.require(h.deleteWallet))
 
@@ -162,6 +165,53 @@ func (h *handlers) listWallets(w http.ResponseWriter, r *http.Request, p identit
 		out = append(out, j)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"wallets": out})
+}
+
+// recentWalletActivity is how many of a wallet's latest transactions the detail
+// view carries; GET /transactions?destination_id= has the rest.
+const recentWalletActivity = 10
+
+// walletDetailJSON is the wallet detail (PRD FR-10). pending_kobo is always 0:
+// a wallet only receives instant ledger allocations, so nothing is held, and
+// the balance is the available balance. The target progress is left out when no
+// target is set.
+type walletDetailJSON struct {
+	walletJSON
+	PendingKobo        int64  `json:"pending_kobo"`
+	TotalAllocatedKobo int64  `json:"total_allocated_kobo"`
+	TotalMovedBackKobo int64  `json:"total_moved_back_kobo"`
+	TargetProgressBPS  *int64 `json:"target_progress_bps,omitempty"`
+}
+
+func (h *handlers) getWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	d, err := h.Catalog.GetWallet(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	j := walletDetailJSON{walletJSON: walletView(d.Wallet), TotalAllocatedKobo: int64(d.Allocated), TotalMovedBackKobo: int64(d.MovedBack)}
+	bal := int64(d.Balance)
+	j.BalanceKobo = &bal
+	if bps, ok := d.TargetProgressBPS(); ok {
+		j.TargetProgressBPS = &bps
+	}
+	var rule *ruleJSON
+	if d.Rule != nil {
+		rv := ruleView(*d.Rule)
+		rule = &rv
+	}
+	activity := []transactionJSON{}
+	if h.Transactions != nil {
+		pg, err := h.Transactions.List(r.Context(), p, transactions.Filter{DestinationID: d.ID}, recentWalletActivity, 0)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		for _, t := range pg.Items {
+			activity = append(activity, toTransactionJSON(t))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"wallet": j, "rule": rule, "recent_activity": activity})
 }
 
 func (h *handlers) createWallet(w http.ResponseWriter, r *http.Request, p identity.Principal) {

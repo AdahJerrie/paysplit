@@ -699,3 +699,94 @@ func TestABankDetailChangeQueuesAnEmailToTheOwner(t *testing.T) {
 		t.Fatalf("%d messages queued after a failed change", n)
 	}
 }
+
+func TestWalletDetailCarriesTheLedgerTotalsAndTheLinkedRule(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w, err := e.svc.CreateWallet(ctx, e.me, catalog.WalletInput{Name: "Rent pot", Category: catalog.WalletRent, Target: int64(100 * naira)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.db.SetBalance(w.ID, 35*naira)
+	e.db.SetTotals(w.ID, 60*naira, 25*naira)
+
+	d, err := e.svc.GetWallet(ctx, e.me, w.ID)
+	if err != nil || d.ID != w.ID || d.Name != "Rent pot" || d.Balance != 35*naira || d.Allocated != 60*naira || d.MovedBack != 25*naira || d.Rule != nil {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if bps, ok := d.TargetProgressBPS(); !ok || bps != 3_500 {
+		t.Fatalf("progress %d %v", bps, ok)
+	}
+
+	// The one rule that feeds this wallet is linked; a rule for another wallet is not.
+	other := e.wallet(t, e.me, "Travel")
+	if _, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, other.ID, 10, 2)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.svc.CreateRule(ctx, e.me, fixed(allocation.DestinationWallet, w.ID, 10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = e.svc.GetWallet(ctx, e.me, w.ID)
+	if err != nil || d.Rule == nil || d.Rule.ID != r.ID {
+		t.Fatalf("linked rule: %+v %v", d.Rule, err)
+	}
+}
+
+func TestWalletDetailRefusals(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	w := e.wallet(t, e.me, "Rent pot")
+	e.db.SetBalance(w.ID, 5*naira)
+
+	if _, err := e.svc.GetWallet(ctx, identity.Principal{}, w.ID); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("no session: %v", err)
+	}
+	// Someone else's wallet and a missing one look the same, and a refusal is audited.
+	before := len(e.log.events)
+	if _, err := e.svc.GetWallet(ctx, e.as("u2"), w.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("another user's wallet: %v", err)
+	}
+	if len(e.log.events) != before+1 {
+		t.Fatalf("the refused read was not audited: %v", e.log.actions())
+	}
+	if _, err := e.svc.GetWallet(ctx, e.me, "no-such-wallet"); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("missing wallet: %v", err)
+	}
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); err == nil {
+		t.Fatal("a wallet holding money must not be deletable")
+	}
+	e.db.SetBalance(w.ID, 0)
+	if err := e.svc.DeleteWallet(ctx, e.me, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetWallet(ctx, e.me, w.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("a deleted wallet: %v", err)
+	}
+}
+
+func TestTargetProgressBPS(t *testing.T) {
+	tests := []struct {
+		name            string
+		target, balance money.Kobo
+		want            int64
+		shown           bool
+	}{
+		{"no target is not shown", 0, 5_000, 0, false},
+		{"empty wallet", 100_000, 0, 0, true},
+		{"a quarter", 100_000, 25_000, 2_500, true},
+		{"rounds down, never up", 3, 1, 3_333, true},
+		{"exactly the target", 100_000, 100_000, 10_000, true},
+		{"over the target is not capped", 100_000, 150_000, 15_000, true},
+		{"a tiny target does not overflow", 1, 1 << 62, 1<<63 - 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := catalog.WalletDetail{Wallet: catalog.Wallet{Target: tc.target}, WalletTotals: catalog.WalletTotals{Balance: tc.balance}}
+			got, ok := d.TargetProgressBPS()
+			if got != tc.want || ok != tc.shown {
+				t.Fatalf("got %d %v, want %d %v", got, ok, tc.want, tc.shown)
+			}
+		})
+	}
+}

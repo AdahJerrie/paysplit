@@ -7,12 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"paysplit/internal/access"
 	"paysplit/internal/allocation"
 	"paysplit/internal/audit"
 	"paysplit/internal/catalog"
 	"paysplit/internal/identity"
 	"paysplit/internal/kyc"
+	"paysplit/internal/ledger"
 	"paysplit/internal/money"
 	"paysplit/internal/payment"
 	"paysplit/internal/platform/postgres"
@@ -388,5 +391,91 @@ func TestABankDetailChangeQueuesItsEmailInTheSameTransaction(t *testing.T) {
 	}
 	if n := queued(); n != 1 {
 		t.Fatalf("%d queued after a refused change", n)
+	}
+}
+
+// The wallet detail reads the real ledger: what splits put in, what was moved
+// back, and a balance that always equals the first minus the second.
+func TestWalletDetailReadsTheLedger(t *testing.T) {
+	f := newCatFixture(t)
+	p := f.approved(t)
+	w, err := f.svc.CreateWallet(f.ctx, p, catalog.WalletInput{Name: "Rent pot", Category: catalog.WalletRent, Target: 100_000})
+	must(t, err)
+	salary, err := postgres.CreateUserAccount(f.ctx, f.pool, p.UserID, postgres.AccountSalary)
+	must(t, err)
+	psp, err := postgres.PSPAccountID(f.ctx, f.pool)
+	must(t, err)
+
+	detail := func() catalog.WalletDetail {
+		t.Helper()
+		d, err := f.svc.GetWallet(f.ctx, p, w.ID)
+		must(t, err)
+		got, err := postgres.AccountBalance(f.ctx, f.pool, w.ID)
+		must(t, err)
+		if d.Balance != got || d.Balance != d.Allocated-d.MovedBack {
+			t.Fatalf("balance %d, ledger %d, allocated %d, moved back %d", d.Balance, got, d.Allocated, d.MovedBack)
+		}
+		return d
+	}
+	post := func(ref string, event postgres.Event, postings []ledger.Posting) {
+		t.Helper()
+		must(t, postgres.RunInTx(f.ctx, f.pool, func(tx pgx.Tx) error { return postgres.PostJournal(f.ctx, tx, ref, event, postings) }))
+	}
+
+	if d := detail(); d.Balance != 0 || d.Allocated != 0 || d.MovedBack != 0 || d.Rule != nil {
+		t.Fatalf("a new wallet starts empty: %+v", d)
+	}
+
+	payIn, err := ledger.PayIn(psp, salary, 100_000)
+	must(t, err)
+	post("wd-payin-"+p.UserID, postgres.EventPayIn, payIn)
+	alloc, err := ledger.AllocateToWallet(salary, w.ID, 60_000)
+	must(t, err)
+	post("wd-alloc1-"+p.UserID, postgres.EventWalletAllocation, alloc)
+	if d := detail(); d.Balance != 60_000 || d.Allocated != 60_000 || d.MovedBack != 0 {
+		t.Fatalf("after one split: %+v", d)
+	}
+	if bps, ok := detail().TargetProgressBPS(); !ok || bps != 6_000 {
+		t.Fatalf("progress %d %v", bps, ok)
+	}
+
+	// Move some back: allocated stays, moved back and the balance change. A retry
+	// of the same request changes nothing.
+	moves := postgres.NewWalletMoveStore(f.pool)
+	for i := 0; i < 2; i++ {
+		_, err := moves.Move(f.ctx, p.UserID, w.ID, "detail-key-0001", 25_000)
+		must(t, err)
+	}
+	if d := detail(); d.Balance != 35_000 || d.Allocated != 60_000 || d.MovedBack != 25_000 {
+		t.Fatalf("after a move and its retry: %+v", d)
+	}
+
+	// A second split adds to allocated only.
+	alloc2, err := ledger.AllocateToWallet(salary, w.ID, 10_000)
+	must(t, err)
+	post("wd-alloc2-"+p.UserID, postgres.EventWalletAllocation, alloc2)
+	if d := detail(); d.Balance != 45_000 || d.Allocated != 70_000 || d.MovedBack != 25_000 {
+		t.Fatalf("after a second split: %+v", d)
+	}
+
+	// Another wallet of the same user has its own totals.
+	other, err := f.svc.CreateWallet(f.ctx, p, catalog.WalletInput{Name: "Travel", Category: catalog.WalletTravel})
+	must(t, err)
+	od, err := f.svc.GetWallet(f.ctx, p, other.ID)
+	must(t, err)
+	if od.Balance != 0 || od.Allocated != 0 || od.MovedBack != 0 {
+		t.Fatalf("totals leaked between wallets: %+v", od)
+	}
+
+	// Someone else's wallet, a wallet that does not exist and a value that is not
+	// an id all look the same: not found.
+	stranger := f.approved(t)
+	for name, tc := range map[string]struct {
+		who identity.Principal
+		id  string
+	}{"another user": {stranger, w.ID}, "unknown id": {p, "00000000-0000-0000-0000-000000000000"}, "not an id": {p, "null"}} {
+		if _, err := f.svc.GetWallet(f.ctx, tc.who, tc.id); !errors.Is(err, access.ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
