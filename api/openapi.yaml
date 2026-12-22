@@ -1845,6 +1845,113 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
   /wallets/{id}:
+    get:
+      tags:
+      - Wallets
+      summary: Wallet detail with ledger totals, target progress, linked rule and recent activity
+      operationId: get_wallets_id
+      description: PRD FR-10. Everything comes from the ledger in one read. `balance_kobo` is the available balance
+        (`pending_kobo` is always 0, because a wallet only receives instant ledger allocations and nothing is held).
+        `total_allocated_kobo` is what salary splits put in and `total_moved_back_kobo` is what was moved back to the
+        salary account, so `balance_kobo` equals the first minus the second. `target_progress_bps` is the balance
+        against the target in basis points (5000 is half way); it is absent when no target is set and can pass 10000,
+        because the target is informational and locks nothing. `rule` is the one rule that sends money to this
+        wallet, or null. `recent_activity` is the latest 10 transactions for this wallet (type and status as in
+        `/transactions`); `GET /transactions?destination_id=` pages through the rest. A wallet that is not yours, was
+        deleted or does not exist is 404.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+                      category:
+                        type: string
+                      target_kobo:
+                        type: integer
+                      description:
+                        type: string
+                      balance_kobo:
+                        type: integer
+                      pending_kobo:
+                        type: integer
+                      total_allocated_kobo:
+                        type: integer
+                      total_moved_back_kobo:
+                        type: integer
+                      target_progress_bps:
+                        type: integer
+                      created_at:
+                        type: string
+                  rule:
+                    type: object
+                    nullable: true
+                  recent_activity:
+                    type: array
+                    items:
+                      type: object
+              example:
+                wallet:
+                  id: 8d3c1eea-a48a-4c7e-89ac-ac9d76758674
+                  name: Rent
+                  category: rent
+                  target_kobo: 50000000
+                  description: ''
+                  balance_kobo: 41990000
+                  pending_kobo: 0
+                  total_allocated_kobo: 42000000
+                  total_moved_back_kobo: 10000
+                  target_progress_bps: 8398
+                  created_at: '2026-12-11T06:07:49Z'
+                rule:
+                  id: 5f1c0d52-0f0e-4c58-8b52-1c3f0f6d9a10
+                  name: Rent pot
+                  destination_type: wallet
+                  destination_id: 8d3c1eea-a48a-4c7e-89ac-ac9d76758674
+                  method: percentage
+                  amount_kobo: 0
+                  bps: 2000
+                  priority: 2
+                  status: active
+                  created_at: '2026-12-11T06:10:00Z'
+                recent_activity:
+                - id: wm_3d693452-c278-4722-a864-893f02afd343
+                  type: wallet_to_salary
+                  status: successful
+                  reference: wm_c3817830fe0f41bea731abf8c5ac927b
+                  amount_kobo: 10000
+                  occurred_at: '2026-12-22T01:06:28Z'
+                  description: Moved from Rent to salary account
+                  destination_id: 8d3c1eea-a48a-4c7e-89ac-ac9d76758674
+                  destination: Rent
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     patch:
       tags:
       - Wallets

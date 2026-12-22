@@ -123,7 +123,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `POST /wallets/{id}/move-to-salary` | move money from a wallet back to the salary account (internal, no fee, needs an `Idempotency-Key` header) |
 | `GET /notifications`, `POST /notifications/{id}/read` | in-app notifications |
 | `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
-| `GET`/`POST /wallets`, `PATCH`/`DELETE /wallets/{id}` | wallets |
+| `GET`/`POST /wallets`, `GET`/`PATCH`/`DELETE /wallets/{id}` | wallets; the detail view has ledger totals, target progress, the linked rule and recent activity |
 | `GET`/`POST /beneficiaries`, `PATCH`/`DELETE /beneficiaries/{id}` | beneficiaries (account numbers masked) |
 | `GET`/`POST /rules`, `PATCH`/`DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause` | split rules; activation needs approved KYC |
 

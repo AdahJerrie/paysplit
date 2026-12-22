@@ -732,6 +732,24 @@
           }
         },
         {
+          "name": "GET /wallets/{id} - Wallet detail with ledger totals, target progress, linked rule and recent activity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/wallets/{{id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "wallets",
+                "{{id}}"
+              ]
+            },
+            "description": "Balance, total allocated, total moved back to the salary account, target progress (absent without a target), the linked rule and the latest 10 transactions. 404 for a wallet that is not yours."
+          }
+        },
+        {
           "name": "POST /wallets - Create a wallet",
           "request": {
             "method": "POST",

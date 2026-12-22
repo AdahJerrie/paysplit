@@ -85,7 +85,10 @@ curl -s -b jar -X POST $BASE/rules -H "$H" -d '{
 
 curl -s -b jar -X POST $BASE/rules/RULE_ID/activate     # needs approved KYC
 curl -s -b jar $BASE/wallets                            # balances come from the ledger
+curl -s -b jar $BASE/wallets/WALLET_ID                  # one wallet in detail
 ```
+
+`GET /wallets/{id}` is the wallet detail (FR-10): the balance, `total_allocated_kobo` (what salary splits put in), `total_moved_back_kobo` (what you moved back to the salary account), `target_progress_bps` (balance against the target in basis points, absent when there is no target, and it can pass 10000 because a target locks nothing), the `rule` that feeds the wallet (or `null`) and the latest 10 transactions in `recent_activity`. The balance is the first total minus the second, read from the ledger in one statement. `pending_kobo` is always 0: a wallet only receives instant ledger allocations, so nothing is held. Page through the rest of a wallet's history with `GET /transactions?destination_id=WALLET_ID` (ADR-045).
 
 Wallet categories: `savings, emergency, rent, bills, education, travel, investment, other`. Beneficiary categories: `family, personal, rent, utilities, education, bills, other`. Beneficiary account numbers come back masked (`******6789`). The bank is asked who owns the account and its answer is saved as `account_name`; a name you send is ignored. An unknown account is a 422 on `account_number`; if the bank cannot be reached the answer is 503 `name_enquiry_unavailable` and nothing is saved. Changing the bank or account number checks the new account again, needs the number to be sent again, and is refused (409) while a transfer to that beneficiary is in progress. `PATCH` replaces a wallet's, beneficiary's or rule's editable fields; `DELETE` answers 204.
 

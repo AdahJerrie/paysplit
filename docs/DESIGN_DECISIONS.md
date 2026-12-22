@@ -640,3 +640,17 @@ action; nothing used them, and nothing could make a repeated request safe.
 - **Refused:** an optional key (the one client that retries is the one that omits it); a fixed or percentage amount (the user asked for any amount up to the balance); a fee or limit check (limits in this API apply to external transfers, and the PRD's fee decision is open).
 - **Not covered:** FR-10's "total moved back" on the wallet detail, which needs a field on the wallet response. Wallet moves have no pending state because there is no provider to wait for.
 - **Trade-off accepted:** every move takes the user lock, so a user's moves and splits queue behind one another. A user does these rarely, and the wait is one short transaction.
+
+## ADR-045: Wallet detail view (FR-10)
+
+FR-10 asks for a wallet's balance, total allocated, total moved back to the salary account, target progress, linked rule and recent activity. The API had only the wallet list, with a balance and nothing else, so the detail view did not exist.
+
+- **Decision:**
+  1. **`GET /wallets/{id}`**, behind the same ownership check as every wallet route: a wallet that is not the caller's, was deleted or does not exist is 404, and the attempt is audited.
+  2. **Totals come from the ledger, in one statement.** Allocated is the credits of `wallet_allocation` journals on the wallet's account; moved back is the debits of `wallet_to_salary` journals; the balance is credits minus debits. One query returns all three, so they cannot disagree with each other even while a move lands. An integration test asserts `balance = allocated - moved back` against `AccountBalance`, after a move, a retry of that move and a second split.
+  3. **Target progress is basis points of the balance against the target**, computed with integers (`big.Int`, so a huge balance cannot overflow) and absent when there is no target. It is not capped at 10000: the target is informational (PRD FR-10), it locks nothing and never changes a split, so a wallet over its target says so.
+  4. **`pending_kobo` is always 0.** A wallet only receives instant ledger allocations and gives money back by an instant ledger movement (ADR-044). Nothing is ever held, so the balance is the available balance. The field is there so a client does not have to guess.
+  5. **Linked rule and recent activity.** The one rule for this wallet (one rule per destination, FR-14) is returned whole or `null`. Recent activity is the latest 10 transactions for the wallet, from the same query as `/transactions?destination_id=`; the full history is that endpoint.
+- **Refused:** storing running totals on the wallet row (a second number that can drift from the ledger); returning the full history in the detail response (the paged endpoint already does that); capping the progress at 100%.
+- **Not covered:** the same detail view for beneficiaries (FR-13) and rules (FR-17), which have no `GET /{id}` yet; they are the next two patches in this series.
+- **Trade-off accepted:** the detail makes two reads, the catalog read and the transaction list, so the activity is a moment newer or older than the totals in the rare case a move lands between them. Each part is exact on its own, and the activity is labelled recent, not a statement.
