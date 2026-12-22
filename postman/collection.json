@@ -1060,6 +1060,24 @@
           }
         },
         {
+          "name": "GET /rules/{id} - Rule detail with whether it can run, what blocks it, and its recent runs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rules/{{id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rules",
+                "{{id}}"
+              ]
+            },
+            "description": "Full configuration, operational flag with blockers, and the latest 10 runs. 404 for a rule that is not yours."
+          }
+        },
+        {
           "name": "PATCH /rules/{id} - Replace a rule's editable fields",
           "request": {
             "method": "PATCH",

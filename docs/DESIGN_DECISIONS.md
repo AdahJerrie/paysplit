@@ -652,7 +652,7 @@ FR-10 asks for a wallet's balance, total allocated, total moved back to the sala
   4. **`pending_kobo` is always 0.** A wallet only receives instant ledger allocations and gives money back by an instant ledger movement (ADR-044). Nothing is ever held, so the balance is the available balance. The field is there so a client does not have to guess.
   5. **Linked rule and recent activity.** The one rule for this wallet (one rule per destination, FR-14) is returned whole or `null`. Recent activity is the latest 10 transactions for the wallet, from the same query as `/transactions?destination_id=`; the full history is that endpoint.
 - **Refused:** storing running totals on the wallet row (a second number that can drift from the ledger); returning the full history in the detail response (the paged endpoint already does that); capping the progress at 100%.
-- **Not covered:** the same detail view for beneficiaries (FR-13, ADR-046) and rules (FR-17), which has no `GET /{id}` yet; it is the last patch in this series.
+- **Related:** the same detail view for beneficiaries is ADR-046 (FR-13) and for rules ADR-047 (FR-17).
 - **Trade-off accepted:** the detail makes two reads, the catalog read and the transaction list, so the activity is a moment newer or older than the totals in the rare case a move lands between them. Each part is exact on its own, and the activity is labelled recent, not a statement.
 
 ## ADR-046: Beneficiary detail view (FR-13)
@@ -668,3 +668,15 @@ FR-13 asks for a beneficiary's details, its linked rule, recent transfers and a 
   6. **No wallet balance and no verification section**, as FR-13 says. A beneficiary is an external bank account, not a wallet.
 - **Refused:** returning the full account number to "reveal" it (it would make the detail a way to read stored account numbers); copying the wallet detail's code (two helpers are shared instead); a total-sent figure (the transaction list already answers it, and FR-13 does not ask for one).
 - **Trade-off accepted:** as with the wallet detail, two reads (the catalog read and the transaction list), so the transfers can be a moment newer than the flag.
+
+## ADR-047: Rule detail view (FR-17)
+
+FR-17 asks that a user can open a rule to see its complete configuration and execution history, and that a rule which cannot execute because of verification, funds or provider problems is not shown as fully operational. The API had the rule list and the edit, pause, resume and delete actions, but no way to read one rule.
+
+- **Decision:**
+  1. **`GET /rules/{id}`** behind the same ownership check as the other rule routes: not the caller's, deleted or unknown is 404, audited. It takes no lock and changes nothing.
+  2. **Execution history is the rule's execution lines.** The latest 10, newest first, each with its status, skip reason, requested and available amounts, and the transaction id (`ln_<line id>`) when money moved. A skipped line moved no money and is not a transaction (it is listed in `/history`, not `/transactions`), so it has none. The query joins through the salary credit to the user, so a line can never come from someone else's credit. Runs are kept when a rule is deleted, as FR-17 requires: the rule becomes a 404 and its lines are untouched.
+  3. **`operational` and `blockers`, computed when asked and never stored.** A rule is operational only when it is active and nothing blocks it. Blockers: draft or paused; email not verified; KYC not approved (with the next step in words); and, only for an active rule, the outcome of its last run (skipped for funds, skipped for a transfer limit, failed, reversed). A pending last run is not a blocker. The KYC and email blockers are also shown on a draft or paused rule, because activating or resuming it is what they would stop.
+  4. **KYC is read without the audit.** The refusal path of `RequireDisbursement` writes an audit event, which a read-only view must not; the detail reads the status directly and fails closed (an unreadable status is an error, not "fine").
+- **Refused:** storing an `operational` column (it would drift from the real state); judging a paused rule by an old failed run (it runs nothing, so the old failure says nothing about now); showing a flat "active" for a rule whose last transfer failed.
+- **Trade-off accepted:** a last-run blocker describes the last run, so it stays until the next run; for a funds skip that can be a salary cycle. The message says "last run", so it is not presented as a live fault. Provider outages as such are not detected here; they surface as a failed or reversed last run.

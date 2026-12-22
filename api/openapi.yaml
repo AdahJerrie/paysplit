@@ -2564,6 +2564,88 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
   /rules/{id}:
+    get:
+      tags:
+      - Rules
+      summary: Rule detail with whether it can run, what blocks it, and its recent runs
+      operationId: get_rules_id
+      description: PRD FR-17. The rule's whole configuration with the name of the wallet or beneficiary it pays
+        (`destination_name`). `operational` is true only for an active rule with nothing in `blockers`, so a rule that
+        cannot pay is not shown as working. Blocker `code`s are `rule_draft`, `rule_paused`, `email_not_verified`,
+        `kyc_not_approved`, and, for an active rule, the outcome of its last run (`last_run_skipped_insufficient_funds`,
+        `last_run_skipped_transfer_limit`, `last_run_failed`, `last_run_reversed`); `message` says what to do. Blockers
+        are worked out when you ask and are not stored. `recent_runs` is the latest 10 times the rule was evaluated for
+        a salary credit, newest first, each with its `status` (`pending`, `successful`, `failed`, `reversed`,
+        `skipped_insufficient_funds` with a `skip_reason` of `insufficient_funds` or `transfer_limit`) and a
+        `transaction_id` for every run that moved money (a skipped run has none). Runs are kept after a rule is deleted
+        (the rule itself is then 404). A rule that is not yours, was deleted or does not exist is 404.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rule:
+                    type: object
+                    description: the rule as `GET /rules` items, plus the fields below
+                    properties:
+                      destination_name:
+                        type: string
+                      operational:
+                        type: boolean
+                      blockers:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code:
+                              type: string
+                            message:
+                              type: string
+                  recent_runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        execution_id:
+                          type: string
+                        credit_id:
+                          type: string
+                        transaction_id:
+                          type: string
+                          description: absent for a skipped run
+                        status:
+                          type: string
+                        skip_reason:
+                          type: string
+                        requested_kobo:
+                          type: integer
+                        available_kobo:
+                          type: integer
+                        at:
+                          type: string
+                          format: date-time
+        '401':
+          description: unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: not found (also for another user's rule)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     patch:
       tags:
       - Rules
