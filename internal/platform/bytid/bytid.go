@@ -1,6 +1,6 @@
-// Package bytid adapts Bytid's BVN and NIN lookups to kyc.Provider. Only the
-// identity step is supported: the lookup answers at once, and liveness is
-// handled separately (see ADR-020).
+// Package bytid adapts Bytid to PaySplit's verification ports: the BVN and NIN
+// lookup (kyc.Provider), and the liveness session with BVN face match
+// (kyc.LivenessProvider).
 package bytid
 
 import (
@@ -31,7 +31,10 @@ type Config struct {
 // Client implements kyc.Provider.
 type Client struct{ cfg Config }
 
-var _ kyc.Provider = (*Client)(nil)
+var (
+	_ kyc.Provider         = (*Client)(nil)
+	_ kyc.LivenessProvider = (*Client)(nil)
+)
 
 func NewClient(cfg Config) (*Client, error) {
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
@@ -49,6 +52,37 @@ func NewClient(cfg Config) (*Client, error) {
 		cfg.HTTP = &http.Client{Timeout: 20 * time.Second}
 	}
 	return &Client{cfg: cfg}, nil
+}
+
+// send makes one authenticated request and returns the status and the body
+// (capped). An error is always kyc.ErrUnavailable, or the context's error when
+// the caller gave up: a network failure says nothing about the user.
+func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	hr, err := http.NewRequestWithContext(ctx, method, c.cfg.BaseURL+path, rd)
+	if err != nil {
+		return 0, nil, kyc.ErrUnavailable
+	}
+	hr.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	if body != nil {
+		hr.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.cfg.HTTP.Do(hr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		return 0, nil, kyc.ErrUnavailable
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return 0, nil, kyc.ErrUnavailable
+	}
+	return resp.StatusCode, raw, nil
 }
 
 // maxResponse is far above any real reply; a larger body is not read further.
@@ -93,31 +127,17 @@ func (c *Client) StartKYC(ctx context.Context, req kyc.Request) (kyc.Result, err
 	if err != nil {
 		return kyc.Result{}, err
 	}
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+path, bytes.NewReader(body))
+	status, raw, err := c.send(ctx, http.MethodPost, path, body)
 	if err != nil {
-		return kyc.Result{}, kyc.ErrUnavailable
-	}
-	hr.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	hr.Header.Set("Content-Type", "application/json")
-	resp, err := c.cfg.HTTP.Do(hr)
-	if err != nil {
-		if ctx.Err() != nil {
-			return kyc.Result{}, ctx.Err()
-		}
-		return kyc.Result{}, kyc.ErrUnavailable
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
-	if err != nil {
-		return kyc.Result{}, kyc.ErrUnavailable
+		return kyc.Result{}, err
 	}
 
 	switch {
-	case resp.StatusCode == http.StatusNotFound:
+	case status == http.StatusNotFound:
 		return kyc.Result{Check: kyc.CheckNotFound}, nil
-	case resp.StatusCode == http.StatusBadRequest, resp.StatusCode == http.StatusUnprocessableEntity:
+	case status == http.StatusBadRequest, status == http.StatusUnprocessableEntity:
 		return kyc.Result{}, kyc.ErrInvalidInput
-	case resp.StatusCode < 200 || resp.StatusCode > 299:
+	case status < 200 || status > 299:
 		// 401/402/403 (our key or plan), 429 and 5xx say nothing about the user.
 		return kyc.Result{}, kyc.ErrUnavailable
 	}
