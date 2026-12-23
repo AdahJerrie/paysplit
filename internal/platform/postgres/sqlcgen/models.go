@@ -169,6 +169,15 @@ type KycIdentifier struct {
 	IDHash    pgtype.Text
 }
 
+type KycLivenessSession struct {
+	ID                string
+	UserID            string
+	ProviderSessionID string
+	CreatedAt         pgtype.Timestamptz
+	ClosedAt          pgtype.Timestamptz
+	Outcome           pgtype.Text
+}
+
 type KycProfile struct {
 	UserID        string
 	IdentityCheck string

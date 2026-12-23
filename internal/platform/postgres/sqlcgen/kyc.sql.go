@@ -7,6 +7,8 @@ package sqlcgen
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const getKYCProfile = `-- name: GetKYCProfile :one
@@ -126,5 +128,63 @@ type UpsertKYCIdentifierParams struct {
 // The encrypted identifier that passed verification; a later pass replaces it.
 func (q *Queries) UpsertKYCIdentifier(ctx context.Context, arg UpsertKYCIdentifierParams) error {
 	_, err := q.db.Exec(ctx, upsertKYCIdentifier, arg.UserID, arg.IDType, arg.IDEnc, arg.IDHash)
+	return err
+}
+
+const closeOpenLivenessSessions = `-- name: CloseOpenLivenessSessions :exec
+UPDATE kyc_liveness_sessions SET closed_at = now(), outcome = 'replaced'
+ WHERE user_id = $1 AND closed_at IS NULL
+`
+
+// Starting a new liveness check replaces the user's open one.
+func (q *Queries) CloseOpenLivenessSessions(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, closeOpenLivenessSessions, userID)
+	return err
+}
+
+const insertLivenessSession = `-- name: InsertLivenessSession :exec
+INSERT INTO kyc_liveness_sessions (user_id, provider_session_id) VALUES ($1, $2)
+`
+
+type InsertLivenessSessionParams struct {
+	UserID            string
+	ProviderSessionID string
+}
+
+// A repeated provider_session_id violates kyc_liveness_sessions_provider_key.
+func (q *Queries) InsertLivenessSession(ctx context.Context, arg InsertLivenessSessionParams) error {
+	_, err := q.db.Exec(ctx, insertLivenessSession, arg.UserID, arg.ProviderSessionID)
+	return err
+}
+
+const getOpenLivenessSession = `-- name: GetOpenLivenessSession :one
+SELECT id, provider_session_id FROM kyc_liveness_sessions WHERE user_id = $1 AND closed_at IS NULL
+`
+
+type GetOpenLivenessSessionRow struct {
+	ID                string
+	ProviderSessionID string
+}
+
+func (q *Queries) GetOpenLivenessSession(ctx context.Context, userID string) (GetOpenLivenessSessionRow, error) {
+	row := q.db.QueryRow(ctx, getOpenLivenessSession, userID)
+	var i GetOpenLivenessSessionRow
+	err := row.Scan(&i.ID, &i.ProviderSessionID)
+	return i, err
+}
+
+const closeLivenessSession = `-- name: CloseLivenessSession :exec
+UPDATE kyc_liveness_sessions SET closed_at = now(), outcome = $1
+ WHERE id = $2 AND closed_at IS NULL
+`
+
+type CloseLivenessSessionParams struct {
+	Outcome pgtype.Text
+	ID      string
+}
+
+// Only an open session closes; closing a closed one changes nothing.
+func (q *Queries) CloseLivenessSession(ctx context.Context, arg CloseLivenessSessionParams) error {
+	_, err := q.db.Exec(ctx, closeLivenessSession, arg.Outcome, arg.ID)
 	return err
 }

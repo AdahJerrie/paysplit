@@ -26,3 +26,20 @@ ON CONFLICT (user_id) DO UPDATE
 
 -- name: GetKYCIdentifier :one
 SELECT user_id, id_type, id_enc, created_at, updated_at, id_hash FROM kyc_identifiers WHERE user_id = $1;
+
+-- name: CloseOpenLivenessSessions :exec
+-- Starting a new liveness check replaces the user's open one.
+UPDATE kyc_liveness_sessions SET closed_at = now(), outcome = 'replaced'
+ WHERE user_id = $1 AND closed_at IS NULL;
+
+-- name: InsertLivenessSession :exec
+-- A repeated provider_session_id violates kyc_liveness_sessions_provider_key.
+INSERT INTO kyc_liveness_sessions (user_id, provider_session_id) VALUES ($1, $2);
+
+-- name: GetOpenLivenessSession :one
+SELECT id, provider_session_id FROM kyc_liveness_sessions WHERE user_id = $1 AND closed_at IS NULL;
+
+-- name: CloseLivenessSession :exec
+-- Only an open session closes; closing a closed one changes nothing.
+UPDATE kyc_liveness_sessions SET closed_at = now(), outcome = sqlc.arg('outcome')
+ WHERE id = sqlc.arg('id') AND closed_at IS NULL;
