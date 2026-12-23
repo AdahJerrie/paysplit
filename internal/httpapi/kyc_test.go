@@ -15,14 +15,16 @@ import (
 )
 
 type kycFake struct {
-	sub      kyc.Submission
-	profile  kyc.Profile
-	err      error
-	gotUser  string
-	gotBVN   string
-	gotType  kyc.IDType
-	submits  int
-	approves int
+	sub               kyc.Submission
+	profile           kyc.Profile
+	err               error
+	gotUser           string
+	gotBVN            string
+	gotType           kyc.IDType
+	submits           int
+	approves          int
+	starts, completes int
+	start             kyc.LivenessStart
 }
 
 func (f *kycFake) SubmitIdentity(_ context.Context, userID string, t kyc.IDType, number string) (kyc.Submission, error) {
@@ -40,6 +42,17 @@ func (f *kycFake) SandboxApproveLiveness(_ context.Context, userID string) (kyc.
 	return kyc.InProgress, f.err
 }
 
+func (f *kycFake) StartLiveness(_ context.Context, userID string) (kyc.LivenessStart, error) {
+	f.starts++
+	f.gotUser = userID
+	return f.start, f.err
+}
+func (f *kycFake) CompleteLiveness(_ context.Context, userID string) (kyc.Submission, error) {
+	f.completes++
+	f.gotUser = userID
+	return f.sub, f.err
+}
+
 func kycRig(sandbox, verified bool) (*rig, *kycFake) {
 	r := newRig(true)
 	r.id.principal = identity.Principal{UserID: "u-session", EmailVerified: verified}
@@ -55,12 +68,13 @@ func TestKYCNeedsASession(t *testing.T) {
 	r, k := kycRig(true, true)
 	for _, c := range []struct{ m, p, b string }{
 		{"GET", "/kyc/status", ""}, {"POST", "/kyc/identity", `{"bvn":"` + sampleBVN + `"}`}, {"POST", "/kyc/sandbox-approve", ""},
+		{"POST", "/kyc/liveness/start", ""}, {"POST", "/kyc/liveness/complete", ""}, {"GET", "/kyc/liveness/return", ""},
 	} {
 		if rec := r.call(c.m, c.p, c.b, false); rec.Code != 401 {
 			t.Errorf("%s %s = %d", c.m, c.p, rec.Code)
 		}
 	}
-	if k.submits != 0 || k.approves != 0 || k.gotUser != "" {
+	if k.submits != 0 || k.approves != 0 || k.starts != 0 || k.completes != 0 || k.gotUser != "" {
 		t.Fatal("a service ran without a session")
 	}
 }

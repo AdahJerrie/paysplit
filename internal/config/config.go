@@ -49,8 +49,13 @@ type Config struct {
 	// KYC: BytidAPIKey is optional (without it the verification endpoints are
 	// off). KYCSandboxApprove turns on the sandbox-only liveness shortcut and
 	// is refused unless the HePaid key is a test key.
-	BytidBaseURL      string
-	BytidAPIKey       string
+	BytidBaseURL string
+	BytidAPIKey  string
+	// APIPublicURL is this API's own public address, where the liveness vendor
+	// sends the user back. Without it the real liveness check is off.
+	// KYCReturnURL is where the user lands afterwards; optional.
+	APIPublicURL      string
+	KYCReturnURL      string
 	KYCSandboxApprove bool
 
 	// PasswordBreachCheck asks Have I Been Pwned whether a password has been
@@ -133,6 +138,12 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if u, err := url.Parse(c.BytidBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		problems = append(problems, "BYTID_BASE_URL must be an http(s) URL")
+	}
+	for name, dst := range map[string]*string{"API_PUBLIC_URL": &c.APIPublicURL, "KYC_RETURN_URL": &c.KYCReturnURL} {
+		*dst = strings.TrimRight(clean(getenv(name)), "/")
+		if u, err := url.Parse(*dst); *dst != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Fragment != "") {
+			problems = append(problems, name+" must be an http(s) URL with no credentials or fragment")
+		}
 	}
 	switch strings.ToLower(clean(getenv("KYC_SANDBOX_APPROVE"))) {
 	case "", "false", "0":

@@ -170,13 +170,22 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		verification = &kyc.Flow{
+		flow := &kyc.Flow{
 			Service: kyc.NewService(vendor), Tracker: tracker, Names: users, Vault: postgres.NewIdentifierVault(pool),
 			Cipher: cipher, Limiter: idStore, Audit: audit.Recorder{Sink: auditor},
+			Identifiers: postgres.NewIdentifierVault(pool),
 			AuditFailed: func(a audit.Action, err error) {
 				log.Error("audit write failed", "action", string(a), "error", err.Error())
 			},
 		}
+		if cfg.APIPublicURL != "" {
+			flow.Liveness = vendor
+			flow.Sessions = postgres.NewLivenessSessionStore(pool)
+			flow.ReturnURL = cfg.APIPublicURL + "/kyc/liveness/return"
+		} else {
+			log.Warn("API_PUBLIC_URL is not set: the real liveness check is off (only the sandbox shortcut can finish verification)")
+		}
+		verification = flow
 	} else {
 		log.Warn("BYTID_API_KEY is not set: identity verification endpoints are off")
 	}
@@ -214,7 +223,7 @@ func run(log *slog.Logger) error {
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, WebhookProvider: rl.Name, WebhookSignatureHeader: rl.WebhookSignatureHeader, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, Salary: salary, History: historySvc,
+			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, KYCReturnURL: cfg.KYCReturnURL, Salary: salary, History: historySvc,
 			Dashboard: dashSvc, Profiles: profileSvc,
 			Transactions:  txSvc,
 			Notifications: noteSvc,

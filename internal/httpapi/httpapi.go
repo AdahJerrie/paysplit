@@ -49,6 +49,9 @@ type Deps struct {
 	// liveness shortcut; the config allows it only against sandbox providers.
 	KYC        KYC
 	KYCSandbox bool
+	// KYCReturnURL is where GET /kyc/liveness/return sends the user once the
+	// check is done (with kyc_status=... added). Empty shows a plain page.
+	KYCReturnURL string
 	// Dashboard and Profiles enable GET /dashboard and GET/PUT /profile.
 	Dashboard Dashboard
 	Profiles  Profiles

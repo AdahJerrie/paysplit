@@ -140,6 +140,27 @@ func TestKYCSettings(t *testing.T) {
 	}
 }
 
+func TestLivenessURLs(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.APIPublicURL != "" || c.KYCReturnURL != "" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{"API_PUBLIC_URL": " https://api.example.com/\r", "KYC_RETURN_URL": "https://app.example.com/kyc/done?tab=id"}))
+	if err != nil || c.APIPublicURL != "https://api.example.com" || c.KYCReturnURL != "https://app.example.com/kyc/done?tab=id" {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	for name, v := range map[string]string{
+		"no scheme": "api.example.com", "ftp": "ftp://api.example.com", "credentials": "https://user:pw@api.example.com",
+		"fragment": "https://api.example.com/#x", "no host": "https://",
+	} {
+		for _, key := range []string{"API_PUBLIC_URL", "KYC_RETURN_URL"} {
+			if _, err := config.Load(env(map[string]string{key: v})); err == nil || !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "pw") {
+				t.Errorf("%s %s: %v", key, name, err)
+			}
+		}
+	}
+}
+
 func TestSandboxApproveIsRefusedUnlessTheKeyIsATestKey(t *testing.T) {
 	if c, err := config.Load(env(map[string]string{"KYC_SANDBOX_APPROVE": "true"})); err != nil || !c.KYCSandboxApprove {
 		t.Fatalf("test key: %+v %v", c, err)

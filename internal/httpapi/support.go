@@ -120,6 +120,12 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, errorBody{Error: "verification_unavailable", Message: "verification is not available right now, try again shortly"})
 	case errors.Is(err, kyc.ErrAlreadyVerified):
 		writeJSON(w, 409, errorBody{Error: "conflict", Message: "your identity is already verified"})
+	case errors.Is(err, kyc.ErrIdentityNotVerified):
+		writeJSON(w, 409, errorBody{Error: "identity_required", Message: "verify your BVN first (POST /kyc/identity)"})
+	case errors.Is(err, kyc.ErrBVNRequired):
+		writeJSON(w, 409, errorBody{Error: "bvn_required", Message: "the liveness check needs a BVN: submit your BVN with POST /kyc/identity"})
+	case errors.Is(err, kyc.ErrNoLivenessSession):
+		writeJSON(w, 409, errorBody{Error: "no_liveness_session", Message: "start a liveness check first (POST /kyc/liveness/start)"})
 	case errors.Is(err, transactions.ErrNotFound):
 		writeJSON(w, 404, errorBody{Error: "not_found"})
 	case errors.Is(err, transactions.ErrNoReceipt):
