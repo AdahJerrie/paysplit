@@ -67,6 +67,13 @@ type Flow struct {
 	Cipher  *secret.Cipher
 	Limiter Limiter
 	Audit   Recorder
+	// Liveness, Sessions and Identifiers turn on the real liveness check; ReturnURL
+	// is where the vendor sends the user afterwards. Without them StartLiveness and
+	// CompleteLiveness are ErrUnavailable.
+	Liveness    LivenessProvider
+	Sessions    LivenessSessions
+	Identifiers Identifiers
+	ReturnURL   string
 	// AuditFailed is told when an event could not be written. Optional.
 	AuditFailed func(a audit.Action, err error)
 }
@@ -101,7 +108,13 @@ func (f *Flow) SubmitIdentity(ctx context.Context, userID string, idType IDType,
 		return Submission{}, ErrRateLimited
 	}
 	if p, err := f.Tracker.Profiles.Get(ctx, userID); err == nil && p.Identity == CheckPassed {
-		return Submission{}, ErrAlreadyVerified
+		replace, err := f.mayReplaceNIN(ctx, userID, idType, p)
+		if err != nil {
+			return Submission{}, err
+		}
+		if !replace {
+			return Submission{}, ErrAlreadyVerified
+		}
 	} else if err != nil && !errors.Is(err, ErrNoProfile) {
 		return Submission{}, err
 	}
@@ -145,6 +158,24 @@ func (f *Flow) SubmitIdentity(ctx context.Context, userID string, idType IDType,
 		msg = "Your identity is verified."
 	}
 	return Submission{Status: status, Check: out.Check, Message: msg}, nil
+}
+
+// mayReplaceNIN is true when the identity that passed is a NIN, the user now
+// sends a BVN, and liveness has not passed. A liveness session can be matched
+// only against a BVN, so a NIN user would otherwise be stuck. Nothing is tied
+// to the NIN yet: the salary account needs an approved user.
+func (f *Flow) mayReplaceNIN(ctx context.Context, userID string, sent IDType, p Profile) (bool, error) {
+	if sent != BVN || p.Liveness == CheckPassed || f.Identifiers == nil {
+		return false, nil
+	}
+	t, _, err := f.Identifiers.Load(ctx, userID)
+	if errors.Is(err, ErrNoIdentifier) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return t == NIN, nil
 }
 
 // Profile returns the user's verification record; a user who never started
