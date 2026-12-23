@@ -49,10 +49,20 @@ Restricted actions (activating a rule, creating the salary account) need an appr
 curl -s -b jar -X POST $BASE/kyc/identity -H "$H" -d '{"bvn":"22212345678"}'
 # {"status":"in_progress","identity_check":"passed","next_step":"finish the liveness check",...}
 
+# The liveness check (needs a BVN identity pass; a NIN user sends a BVN here first):
+curl -s -b jar -X POST $BASE/kyc/liveness/start
+# {"url":"https://bytid.com/liveness/...#...","expires_at":"...","next_step":"Open the link, ..."}
+# Open the url in a browser with a camera. When it is done Bytid sends the browser to
+# /kyc/liveness/return (the same browser must be signed in); a client can also call:
+curl -s -b jar -X POST $BASE/kyc/liveness/complete
+# {"status":"approved","liveness_check":"passed","message":"Your identity is verified."}
+curl -s -b jar $BASE/kyc/status      # "status":"approved"
+
 # Sandbox demos only (server needs KYC_SANDBOX_APPROVE=true): skip the liveness step.
 curl -s -b jar -X POST $BASE/kyc/sandbox-approve
-curl -s -b jar $BASE/kyc/status      # "status":"approved"
 ```
+
+The liveness link is a secret for that user: do not share or log it. Starting again replaces the open check (5 starts and 5 face matches an hour). A face that does not match the BVN's record makes the status `rejected`; the user may start a new check. `complete` and the return page take their answer from Bytid for the caller's own session and ignore anything in the request (ADR-048). In Bytid's sandbox, `POST /v1/liveness/sessions/{id}/simulate` with `{"outcome":"passed"}` stands in for the person, and a BVN ending in `98` is "verified, face not matched".
 
 The BVN or NIN is stored encrypted and is never returned. Send exactly one of `bvn` or `nin`. The test number must belong to the name you registered with (Bytid sandbox). One number belongs to one account: a number another account already holds is a 422 on `id_number`, with no hint of who holds it. A provider outage is a 503, never a rejection.
 

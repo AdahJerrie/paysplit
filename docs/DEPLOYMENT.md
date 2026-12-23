@@ -15,6 +15,8 @@ One Render web service runs everything (API, transfer worker, email worker, reco
 | `FIELD_ENCRYPTION_KEY` | `openssl rand -base64 32`. Keep a copy somewhere safe: if it is lost, stored beneficiary account numbers cannot be read. |
 | `HEPAID_BASE_URL`, `HEPAID_SECRET_KEY`, `HEPAID_WEBHOOK_SECRET` | HePaid console: API keys, and a webhook endpoint for `https://<service>.onrender.com/webhooks/hepaid` with the events `virtual_account.credited`, `transfer.succeeded`, `transfer.failed`, `transfer.reversed` |
 | `BYTID_API_KEY` | Bytid dashboard (test key). Optional; without it the `/kyc` endpoints are off. |
+| `API_PUBLIC_URL` | This service's own public address. Optional; without it the real liveness check is off. |
+| `KYC_RETURN_URL` | Where the user lands after the liveness check. Optional. |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | Optional. Transfer limits per transfer and per 24 hours, in kobo (defaults ₦1m and ₦5m; `0` = off). |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend dashboard. `EMAIL_FROM` looks like `PaySplit <noreply@yourdomain>`. Without a verified domain Resend only delivers to your own address. |
 | `ALLOWED_ORIGINS` | Optional. The web app's exact origin, e.g. `https://app.example.com` (comma-separated for more). Without it the API sends no CORS headers. The session cookie is `SameSite=Lax`, so the web app must be on the same site as the API (a subdomain of one domain); a different site cannot send the cookie. |
@@ -71,7 +73,7 @@ If the console is not open to you yet, generate a secret yourself (`echo "whsec_
 curl -s $BASE/health      # {"status":"ok"}
 ```
 
-For the demo, set `BYTID_API_KEY`, and add `KYC_SANDBOX_APPROVE=true` by hand in the Render dashboard (sandbox only; delete it afterwards). It is deliberately not in `render.yaml`, so a redeploy cannot bring it back, and the app refuses to start with it on unless `HEPAID_SECRET_KEY` is a test key.
+For the demo, set `BYTID_API_KEY` and `API_PUBLIC_URL` (this service's own address, for example `https://paysplit-api-8xpt.onrender.com`, with no trailing slash); the liveness check then runs for real and `KYC_SANDBOX_APPROVE` is not needed. `KYC_RETURN_URL` is optional (where the user lands afterwards). If `KYC_SANDBOX_APPROVE=true` was added by hand earlier, delete it from the Render dashboard once the real check is working. It is for sandbox only. It is deliberately not in `render.yaml`, so a redeploy cannot bring it back, and the app refuses to start with it on unless `HEPAID_SECRET_KEY` is a test key.
 
 ## 7. Free-tier behaviour to know about
 

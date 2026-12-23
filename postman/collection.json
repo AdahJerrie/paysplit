@@ -375,6 +375,63 @@
           }
         },
         {
+          "name": "POST /kyc/liveness/start - Start the liveness check",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/kyc/liveness/start",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "liveness",
+                "start"
+              ]
+            },
+            "description": "Returns the link the user opens to take the check. Needs a passed BVN identity step. The link is a secret; do not share it."
+          }
+        },
+        {
+          "name": "POST /kyc/liveness/complete - Finish the liveness check",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/kyc/liveness/complete",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "liveness",
+                "complete"
+              ]
+            },
+            "description": "Checks the caller's own open session with Bytid and matches the face to the stored BVN. No body."
+          }
+        },
+        {
+          "name": "GET /kyc/liveness/return - Where Bytid sends the user afterwards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/kyc/liveness/return",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "kyc",
+                "liveness",
+                "return"
+              ]
+            },
+            "description": "Same as complete; the query string is ignored. Redirects to KYC_RETURN_URL or shows a plain status page."
+          }
+        },
+        {
           "name": "POST /kyc/sandbox-approve - Skip the liveness step (sandbox demos only)",
           "request": {
             "method": "POST",

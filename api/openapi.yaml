@@ -654,6 +654,172 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /kyc/liveness/start:
+    post:
+      tags:
+      - KYC
+      summary: Start the liveness check
+      operationId: post_kyc_liveness_start
+      description: Opens a liveness session at Bytid for a user whose BVN has passed, and returns the link the user opens
+        to take it (a phone or a computer with a camera, 3 tries). The link is a secret for this user only and is not
+        stored. Starting a new check replaces the open one. At most 5 starts an hour. Needs a verified email and a
+        passed BVN identity step; a user who verified with a NIN gets `bvn_required` and sends a BVN with
+        `POST /kyc/identity` (allowed while liveness has not passed).
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+                  next_step:
+                    type: string
+        '401':
+          description: unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: identity_required, bvn_required or conflict (liveness already passed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: verification_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /kyc/liveness/complete:
+    post:
+      tags:
+      - KYC
+      summary: Finish the liveness check
+      operationId: post_kyc_liveness_complete
+      description: Takes no body. Asks Bytid for the state of the caller's own open session (nothing from the request is
+        trusted). A session still pending changes nothing; one that failed or expired is closed and the user starts a
+        new one. A passed session is matched against the user's own stored BVN: a matching face passes the liveness step
+        (and approves the user once identity has passed too), a face that does not match fails it (`rejected`) and the
+        user may start a new check. A vendor outage changes nothing and keeps the session open. At most 5 face matches
+        an hour.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  liveness_check:
+                    type: string
+                    description: passed, failed, or not_run when the session is not finished or cannot be used
+                  next_step:
+                    type: string
+                  message:
+                    type: string
+        '401':
+          description: unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: identity_required, bvn_required, no_liveness_session or conflict (already passed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: verification_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /kyc/liveness/return:
+    get:
+      tags:
+      - KYC
+      summary: Where Bytid sends the user after the liveness check
+      operationId: get_kyc_liveness_return
+      description: Does exactly what `POST /kyc/liveness/complete` does, for the signed-in user, and ignores the query
+        string (Bytid adds the session id and a status, but anyone can type those into a URL, so they are never used).
+        Then redirects (303) to `KYC_RETURN_URL` with `kyc_status=` added, or, when none is set, shows a plain page with
+        the status. The redirect target comes only from the server's configuration. Errors are the JSON errors of
+        `complete`. The session cookie must be sent on the return trip, so the browser that took the check must be the
+        one that is signed in.
+      responses:
+        '200':
+          description: plain HTML page with the status (no KYC_RETURN_URL set)
+          content:
+            text/html:
+              schema:
+                type: string
+        '303':
+          description: redirect to KYC_RETURN_URL with kyc_status
+        '401':
+          description: unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: see complete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: verification_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /kyc/sandbox-approve:
     post:
       tags:

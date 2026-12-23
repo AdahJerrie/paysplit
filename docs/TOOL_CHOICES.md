@@ -24,7 +24,8 @@ Every tool is free and runs in a sandbox. No real money moves.
 - **Refused:** Dojah (no response), Prembly (business sign-up), Youverify and QoreID (kept as backups).
 - **Built and used:** the BVN lookup (`POST /v1/identity/bvn`) and the NIN lookup (`POST /v1/identity/nin`), both written against Bytid's published docs and tested against a fake server. **Neither has been run against Bytid's sandbox**, and the suite has no live check for them, so the request and answer shapes are taken from the documentation. Both pass only when Bytid says `verified` and the first and last name match. Bytid's `failed` status means its registry was unreachable, so it is treated as an outage, never as a rejection.
 - **Port:** hidden behind the `kyc.Provider` interface, so the vendor can change without touching core code.
-- **Known gap:** Bytid's liveness sandbox is not proven, so a sandbox-only, audited endpoint stands in for the liveness step; the config refuses to enable it unless the HePaid key is a test key.
+- **Liveness:** the liveness session (`POST /v1/liveness/sessions`) and BVN face match (`POST /v1/identity/bvn/face-match` with a `liveness_session_id`) were run by hand against the sandbox, and the adapter follows the shapes seen there (ADR-048). Only a session binds the face, so the selfie-image form is never used.
+- **Known gap:** the sandbox-only shortcut for the liveness step still exists for local demos; the config refuses to enable it unless the HePaid key is a test key. The Bytid `duplicates` field, the `liveness.completed` webhook and the NIN face match are not used.
 - **Cost:** free sandbox.
 
 ## Database: PostgreSQL on Neon

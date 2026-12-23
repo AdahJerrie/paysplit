@@ -14,7 +14,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 ## 2. Key Features
 
 - **Accounts:** register, email verification, sign in with a revocable server-side session (HttpOnly cookie), password reset that ends every session.
-- **Identity (KYC):** BVN or NIN lookup matched against the registered name (Bytid), passing only when the provider says `verified` and both names match; the number is stored encrypted and never returned, and one number can verify only one account. Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
+- **Identity (KYC):** BVN or NIN lookup matched against the registered name (Bytid), passing only when the provider says `verified` and both names match; the number is stored encrypted and never returned, and one number can verify only one account. Approval also needs a real liveness check: the user takes a Bytid liveness session and its face is matched to the record behind their BVN (a NIN user sends a BVN for this step). Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
 - **Salary account:** a reserved bank account per user (HePaid virtual account), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
 - **Money in:** signed HePaid webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
@@ -22,7 +22,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
 
-Not built (listed honestly in section 13): PDF statements, admin endpoints, the real Bytid liveness session.
+Not built (listed honestly in section 13): PDF statements, admin endpoints.
 
 ## 3. Architecture & Approach
 
@@ -81,6 +81,8 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `BYTID_API_KEY` | no | identity verification; without it `/kyc` is off |
 | `BYTID_BASE_URL` | no | default `https://api.bytid.com/v1` |
 | `MAX_TRANSFER_KOBO`, `MAX_DAILY_TRANSFER_KOBO` | no | transfer limits for approved users, in kobo: default 100000000 (₦1m) per transfer and 500000000 (₦5m) per 24 hours; `0` turns one off |
+| `API_PUBLIC_URL` | for liveness | this API's own public address (for example `https://paysplit-api-8xpt.onrender.com`); Bytid sends the user back to `<it>/kyc/liveness/return`. Without it the real liveness check is off |
+| `KYC_RETURN_URL` | no | where the user lands after the liveness check, with `kyc_status=` added; without it a plain status page is shown |
 | `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused at start-up unless the HePaid key is a test key, and deliberately absent from `render.yaml` |
 | `RESEND_API_KEY`, `EMAIL_FROM`, `APP_BASE_URL` | all or none | email; without them emails wait in the outbox |
 | `ALLOWED_ORIGINS` | no | browser apps allowed to call the API, exact origins separated by commas (`https://app.example.com`); empty means no CORS headers |
@@ -116,6 +118,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `POST /auth/register`, `verify-email`, `resend-verification`, `login`, `logout`, `forgot-password`, `reset-password`; `GET /me` | account lifecycle |
 | `GET /me/export` | download my data as one JSON file (account, profile, wallets, masked beneficiaries, rules, transactions, notifications) |
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
+| `POST /kyc/liveness/start`, `POST /kyc/liveness/complete`, `GET /kyc/liveness/return` | the real liveness check and BVN face match (ADR-048) |
 | `POST /salary-account`, `GET /salary-account` | the user's reserved bank account |
 | `GET /transactions`, `GET /transactions/{id}`, `GET /transactions/{id}/receipt`, `GET /statements` | flat transaction list with filters and search, receipt, CSV statement |
 | `GET /dashboard`, `GET`/`PUT /profile` | one-screen summary; country, phone and expected salary day |
@@ -180,11 +183,11 @@ The integration tests truncate tables and the suite is run against a database th
 Honest status, so nothing surprises you:
 
 - **Test server only.** HePaid's test server moves no real money, and it is a development deployment run by one team. Its console was not open to new accounts, so no webhook endpoint is registered: transfers are settled by the reconciliation sweep, and the deposit is simulated (below).
-- **Identity checks are built but not proven live.** The BVN and NIN lookups are written against Bytid's published API and tested against a fake server; neither has been run against Bytid's sandbox, and there is no live check for them in the suite (ADR-031, [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md)). Name matching, the encrypted store and the one-number-one-account rule are covered by tests. Bytid's liveness is not proven either, so `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up unless the HePaid key is a test key) marks only that step passed.
+- **Identity checks are built but not proven live.** The BVN and NIN lookups are written against Bytid's published API and tested against a fake server; neither has been run against Bytid's sandbox, and there is no live check for them in the suite (ADR-031, [`docs/TOOL_CHOICES.md`](docs/TOOL_CHOICES.md)). Name matching, the encrypted store and the one-number-one-account rule are covered by tests. The liveness session and BVN face match were run by hand against Bytid's sandbox, and the adapter follows the answers seen there, but no live check for them is in the suite; the duplicate-face field has not been seen with a real duplicate. `POST /kyc/sandbox-approve` (audited, off unless `KYC_SANDBOX_APPROVE=true`, refused at start-up unless the HePaid key is a test key) still marks the liveness step passed without a check, and must be removed from any deployment once the real check is in use.
 - **Pay-in for the demo** is sent by `make simulate-deposit`: a correctly signed webhook, through the real verification, inbox, credit, fee and split path. A real signed HePaid webhook and a real deposit have not been seen yet.
 - **Proven against HePaid's test server** (`docs/SANDBOX_PROOF.md`): name enquiry (a good account resolves, a wrong one is recognised), a salary account, and a ₦100 transfer that goes from pending to successful in seconds.
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
-- **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the real Bytid liveness session and webhook, rate limits shared across instances.
+- **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the Bytid liveness webhook (the redirect and a status check are used), a duplicate-face check, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - Security basics: argon2id passwords, hashed server-side sessions (every one revoked on a password reset), signature-checked webhooks, ownership answers 404 (same as missing) and is audited, AES-256-GCM field encryption bound to the row, no secrets in the repo, no personal data in logs or audit metadata. Every answer carries `nosniff`, `no-store`, a frame-deny and a `default-src 'none'` policy, and HSTS over https (without `includeSubDomains`, so no subdomain is pinned for a year). Sign-in and password-reset attempts are counted per email address **and** per client, so knowing someone's address is not enough to lock them out (this needs `TRUST_PROXY_HOPS` set behind a proxy, as the rate limits do). The database refuses to overdraw an account it holds for a person, or to add postings to a journal that was already committed. Changing a beneficiary's bank details emails the owner, queued in the same transaction as the change. A test drives the endpoints with a password, a session cookie, an account number and a BVN and asserts none of them reaches the log.

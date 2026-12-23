@@ -59,6 +59,12 @@ services:
         sync: false
       - key: BYTID_BASE_URL
         value: https://api.bytid.com/v1
+      # The real liveness check. API_PUBLIC_URL is this service's own address;
+      # without it only the sandbox shortcut can finish verification.
+      - key: API_PUBLIC_URL
+        sync: false
+      - key: KYC_RETURN_URL
+        sync: false
       # KYC_SANDBOX_APPROVE is deliberately absent. It lets a user skip the
       # liveness check, and the app refuses to start with it on unless
       # HEPAID_SECRET_KEY is a test key. Set it by hand in the Render dashboard
