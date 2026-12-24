@@ -409,6 +409,10 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 		switch st.line.Status {
 		case LineSuccessful:
 			paidNow++
+			// An internal move is paid at once, so its receipt goes now.
+			if err := enqueueReceipt(ctx, tx, credit.UserID, execID, st.line.IdempotencyKey, st.line.Requested); err != nil {
+				return Result{}, err
+			}
 		case LinePending:
 			// The transfer is queued in this same commit; the worker sends it.
 			inFlight++
@@ -432,6 +436,14 @@ func (s *Service) ExecuteIn(ctx context.Context, tx Tx, creditID string, rules [
 			RuleID: st.line.RuleID, Status: st.line.Status,
 			Requested: st.line.Requested, Available: st.line.Available,
 		})
+	}
+
+	// A split that ended at once and paid something is complete now. One that
+	// has transfers in flight is announced when its last transfer settles.
+	if status.IsFinal() && paidNow > 0 {
+		if err := enqueueSplitCompleted(ctx, tx, credit.UserID, execID, status); err != nil {
+			return Result{}, err
+		}
 	}
 
 	body := fmt.Sprintf("₦%s received: %d of %s paid, %s in progress.",
@@ -536,6 +548,30 @@ func (s *Service) alertSkipped(ctx context.Context, tx Tx, credit Credit, execID
 		return err
 	}
 	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail, Key: "email:insufficient_funds:" + l.IdempotencyKey, Payload: job})
+}
+
+// enqueueReceipt queues the receipt for one paid line. The names the receipt
+// shows are looked up when the email is sent.
+func enqueueReceipt(ctx context.Context, tx Tx, userID, execID, lineKey string, amount money.Kobo) error {
+	job, err := json.Marshal(EmailJob{Template: "transfer_receipt", UserID: userID, Data: map[string]any{
+		"execution_id": execID, "line_key": lineKey, "amount_kobo": int64(amount),
+	}})
+	if err != nil {
+		return err
+	}
+	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail, Key: "email:transfer_receipt:" + lineKey, Payload: job})
+}
+
+// enqueueSplitCompleted queues the "your split is done" email. The counts it
+// shows are read when the email is sent, so they match what the user sees then.
+func enqueueSplitCompleted(ctx context.Context, tx Tx, userID, execID string, status Status) error {
+	job, err := json.Marshal(EmailJob{Template: "split_completed", UserID: userID, Data: map[string]any{
+		"execution_id": execID, "status": string(status),
+	}})
+	if err != nil {
+		return err
+	}
+	return tx.Enqueue(ctx, OutboxMessage{Topic: TopicEmail, Key: "email:split_completed:" + execID, Payload: job})
 }
 
 // count writes "1 rule", "2 rules".

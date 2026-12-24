@@ -263,6 +263,7 @@ func (f *Flow) CompleteLiveness(ctx context.Context, userID string) (Submission,
 	if err := f.Sessions.Close(ctx, rec.ID, SessionUsed); err != nil {
 		return Submission{}, fmt.Errorf("close liveness session: %w", err)
 	}
+	f.notify(ctx, userID, status)
 	msg := "Your liveness check is recorded."
 	switch {
 	case status == Approved:

@@ -71,6 +71,12 @@ type Service struct {
 	// "one_account", empty if the address has no account. It carries no email
 	// address. The server logs it at error level so the host can alert on it.
 	OnBurst func(scope, userID string)
+	// Devices turns on the "new sign-in" alert. Optional. DevicesFailed hears
+	// about a failure; a failure never changes the sign-in itself.
+	Devices       DeviceBook
+	DevicesFailed func(userID string, err error)
+	// Now is the clock for the sign-in time; time.Now when nil.
+	Now func() time.Time
 
 	dummyOnce sync.Once
 	dummyHash string
@@ -255,7 +261,24 @@ func (s *Service) Login(ctx context.Context, rawEmail, password string) (LoginRe
 	if err != nil {
 		return LoginResult{}, err
 	}
+	s.noteDevice(ctx, user.ID)
 	return LoginResult{Token: raw, UserID: user.ID}, nil
+}
+
+// noteDevice records the network of a successful sign-in. Best effort: the
+// alert is a courtesy to the user, so a failure here is reported and ignored.
+func (s *Service) noteDevice(ctx context.Context, userID string) {
+	client := ClientOf(ctx)
+	if s.Devices == nil || client == UnknownClient {
+		return
+	}
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	if err := s.Devices.Seen(ctx, userID, client, now()); err != nil && s.DevicesFailed != nil {
+		s.DevicesFailed(userID, err)
+	}
 }
 
 // Authenticate turns a session token into the signed-in user. Anything that is

@@ -76,6 +76,28 @@ type Flow struct {
 	ReturnURL   string
 	// AuditFailed is told when an event could not be written. Optional.
 	AuditFailed func(a audit.Action, err error)
+	// Notifier tells the user, in app and by email, when their verification is
+	// approved or rejected. Optional. A notice that cannot be written never
+	// changes the verification result; NotifyFailed hears about it.
+	Notifier     Notifier
+	NotifyFailed func(userID string, err error)
+}
+
+// Notifier writes the notice for a final verification result. It must be
+// idempotent per user and status: the same result twice is one notice.
+type Notifier interface {
+	KYCResult(ctx context.Context, userID string, status Status) error
+}
+
+// notify sends the notice for an Approved or Rejected status, nothing for the
+// states in between (the API answer already tells the user those).
+func (f *Flow) notify(ctx context.Context, userID string, status Status) {
+	if f.Notifier == nil || (status != Approved && status != Rejected) {
+		return
+	}
+	if err := f.Notifier.KYCResult(ctx, userID, status); err != nil && f.NotifyFailed != nil {
+		f.NotifyFailed(userID, err)
+	}
 }
 
 // Submission is the answer to a user: the overall status, the identity check
@@ -153,6 +175,7 @@ func (f *Flow) SubmitIdentity(ctx context.Context, userID string, idType IDType,
 		return Submission{}, err
 	}
 	f.record(ctx, userID, audit.KYCResultRecorded, audit.Meta{"step": string(StepIdentity), "check": string(out.Check), "status": string(status)})
+	f.notify(ctx, userID, status)
 	msg := out.Reason
 	if status == Approved {
 		msg = "Your identity is verified."
@@ -198,6 +221,7 @@ func (f *Flow) SandboxApproveLiveness(ctx context.Context, userID string) (Statu
 		return "", err
 	}
 	f.record(ctx, userID, audit.KYCSandboxApproved, audit.Meta{"step": string(StepLiveness), "status": string(status)})
+	f.notify(ctx, userID, status)
 	return status, nil
 }
 

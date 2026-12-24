@@ -124,7 +124,9 @@ func TestPayInCreditsAndSplitsOnce(t *testing.T) {
 			emails++
 		}
 	}
-	if transfers != 1 || emails != 1 {
+	// The salary email, and the receipt for the wallet allocation, which was
+	// paid at once. The split is not complete while the bank transfer is in flight.
+	if transfers != 1 || emails != 2 {
 		t.Fatalf("outbox: %d transfers, %d emails", transfers, emails)
 	}
 	kinds := map[string]int{}

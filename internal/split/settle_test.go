@@ -70,17 +70,16 @@ func TestExecuteSkippedLineAlertsByAppAndEmail(t *testing.T) {
 	if kinds[split.NotifyInsufficientFunds] != 1 || kinds[split.NotifySplitExecuted] != 1 {
 		t.Fatalf("notes %v", kinds)
 	}
-	emails := 0
+	emails := templates(e)
 	for _, m := range e.db.Outbox {
-		if m.Topic == split.TopicEmail {
-			emails++
-		}
 		if m.Topic == split.TopicTransfer {
 			t.Fatal("a skipped line must not queue a transfer")
 		}
 	}
-	if emails != 1 {
-		t.Fatalf("%d emails", emails)
+	// The skip alert, the wallet line's receipt, and the finished split (one
+	// rule paid, one skipped, nothing left in flight).
+	if emails["insufficient_funds"] != 1 || emails["transfer_receipt"] != 1 || emails["split_completed"] != 1 || len(emails) != 3 {
+		t.Fatalf("emails %v", emails)
 	}
 }
 
@@ -371,5 +370,124 @@ func TestSettleReversalIsAllOrNothing(t *testing.T) {
 	// And it still settles cleanly afterwards.
 	if got, err := e.svc.SettleTransfer(ctx, motherRef(t), split.OutcomeReversed); err != nil || !got.Applied {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// templates counts the queued emails by template.
+func templates(e env) map[string]int {
+	out := map[string]int{}
+	for _, m := range e.db.Outbox {
+		if m.Topic != split.TopicEmail {
+			continue
+		}
+		var j split.EmailJob
+		_ = json.Unmarshal(m.Payload, &j)
+		out[j.Template]++
+	}
+	return out
+}
+
+func emailJob(t *testing.T, e env, key string) split.EmailJob {
+	t.Helper()
+	for _, m := range e.db.Outbox {
+		if m.Topic == split.TopicEmail && m.Key == key {
+			var j split.EmailJob
+			if err := json.Unmarshal(m.Payload, &j); err != nil {
+				t.Fatal(err)
+			}
+			return j
+		}
+	}
+	t.Fatalf("no email with key %q; have %v", key, templates(e))
+	return split.EmailJob{}
+}
+
+func TestAWalletLineGetsItsReceiptAtOnceAndABankLineWhenItIsConfirmed(t *testing.T) {
+	e := executed(t)
+	if got := templates(e); got["transfer_receipt"] != 1 || got["split_completed"] != 0 {
+		t.Fatalf("after the split: %v (the bank transfer is still in flight)", got)
+	}
+	walletKey, _ := split.LineIdempotencyKey("credit-1", "savings")
+	j := emailJob(t, e, "email:transfer_receipt:"+walletKey)
+	if j.UserID != "user-1" || j.Data["line_key"] != walletKey || j.Data["amount_kobo"].(float64) != float64(200_000*naira) {
+		t.Fatalf("%+v", j)
+	}
+
+	if _, err := e.svc.SettleTransfer(context.Background(), motherRef(t), split.OutcomeConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	got := templates(e)
+	if got["transfer_receipt"] != 2 || got["split_completed"] != 1 {
+		t.Fatalf("after confirmation: %v", got)
+	}
+	bankKey, _ := split.LineIdempotencyKey("credit-1", "mother")
+	emailJob(t, e, "email:transfer_receipt:"+bankKey)
+	done := emailJob(t, e, "email:split_completed:exec-credit-1")
+	if done.Data["status"] != "successful" || done.Data["execution_id"] != "exec-credit-1" {
+		t.Fatalf("%+v", done)
+	}
+}
+
+func TestTheSameConfirmationTwiceQueuesNoSecondReceipt(t *testing.T) {
+	e := executed(t)
+	for i := 0; i < 3; i++ {
+		if _, err := e.svc.SettleTransfer(context.Background(), motherRef(t), split.OutcomeConfirmed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := templates(e); got["transfer_receipt"] != 2 || got["split_completed"] != 1 {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAFailedOrReversedTransferGetsNoReceipt(t *testing.T) {
+	for _, outcome := range []split.Outcome{split.OutcomeFailed, split.OutcomeReversed} {
+		t.Run(string(outcome), func(t *testing.T) {
+			e := executed(t)
+			if _, err := e.svc.SettleTransfer(context.Background(), motherRef(t), outcome); err != nil {
+				t.Fatal(err)
+			}
+			got := templates(e)
+			// Only the wallet line's receipt exists, and the user is told of the failure instead.
+			if got["transfer_receipt"] != 1 {
+				t.Fatalf("%v", got)
+			}
+			if outcome == split.OutcomeFailed && got["transfer_failed"] != 1 {
+				t.Fatalf("%v", got)
+			}
+			if outcome == split.OutcomeReversed && got["transfer_reversed"] != 1 {
+				t.Fatalf("%v", got)
+			}
+			// One rule paid (the wallet), one did not: the split is partly done.
+			done := emailJob(t, e, "email:split_completed:exec-credit-1")
+			if done.Data["status"] != "partially_completed" {
+				t.Fatalf("%+v", done)
+			}
+		})
+	}
+}
+
+func TestASplitWhereNothingWasPaidSendsNoCompletionEmail(t *testing.T) {
+	e := newEnv(t, 100_000)
+	if _, err := e.svc.Execute(context.Background(), "credit-1", []allocation.Rule{bank("mother", 1, 100_000)}, split.TriggerAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.SettleTransfer(context.Background(), motherRef(t), split.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+	got := templates(e)
+	if got["split_completed"] != 0 || got["transfer_receipt"] != 0 || got["transfer_failed"] != 1 {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestASplitThatEndsAtOnceWithNothingPaidSendsOnlyTheSkipAlert(t *testing.T) {
+	e := newEnv(t, 100_000)
+	if _, err := e.svc.Execute(context.Background(), "credit-1", []allocation.Rule{bank("mother", 1, 500_000)}, split.TriggerAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	got := templates(e)
+	if got["insufficient_funds"] != 1 || got["split_completed"] != 0 || got["transfer_receipt"] != 0 {
+		t.Fatalf("%v", got)
 	}
 }

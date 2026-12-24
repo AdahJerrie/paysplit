@@ -159,6 +159,14 @@ type Limiter interface {
 	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error)
 }
 
+// DeviceBook remembers which networks a user has signed in from. Seen is called
+// after every successful sign-in; the first sign-in from a network the user
+// has not used before (and after the user has used another) must lead to a
+// "new sign-in" email. client is what WithClient recorded. at is the sign-in time.
+type DeviceBook interface {
+	Seen(ctx context.Context, userID, client string, at time.Time) error
+}
+
 type clientCtxKey struct{}
 
 // UnknownClient is counted when nothing called WithClient. Every attempt then

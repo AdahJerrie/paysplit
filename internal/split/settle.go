@@ -159,6 +159,18 @@ func (s *Service) SettleTransferIn(ctx context.Context, tx Tx, reference string,
 		derived = exec.Status
 	}
 
+	if outcome == OutcomeConfirmed {
+		// A line that is paid and not taken back gets a receipt; one that is
+		// confirmed and reversed in one go does not (the money came back).
+		err = enqueueReceipt(ctx, tx, credit.UserID, exec.ID, line.IdempotencyKey, line.Requested)
+	}
+	if err == nil && derived.IsFinal() && exec.Status == StatusPending && derived != StatusFailed {
+		err = enqueueSplitCompleted(ctx, tx, credit.UserID, exec.ID, derived)
+	}
+	if err != nil {
+		return Settlement{}, err
+	}
+
 	switch outcome {
 	case OutcomeFailed:
 		err = s.alertFailedTransfer(ctx, tx, credit.UserID, exec.ID, line)
