@@ -149,6 +149,8 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 422, errorBody{Error: "validation", Message: "that period holds too many transactions for one statement, choose a shorter one"})
 	case errors.Is(err, notifications.ErrNotFound):
 		writeJSON(w, 404, errorBody{Error: "not_found"})
+	case errors.Is(err, notifications.ErrEmptyPatch):
+		writeJSON(w, 422, errorBody{Error: "validation", Message: "send at least one of email_receipts, email_summaries, email_reminders"})
 	case errors.Is(err, runnow.ErrNothingToSplit):
 		writeJSON(w, 404, errorBody{Error: "not_found", Message: "no salary credit is waiting to be split"})
 	case errors.Is(err, catalog.ErrNameEnquiryUnavailable):

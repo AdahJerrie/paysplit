@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"paysplit/internal/notifications"
@@ -45,4 +47,25 @@ func (s *NotificationStore) MarkRead(ctx context.Context, userID, id string) (bo
 		return false, fmt.Errorf("mark read: %w", err)
 	}
 	return n > 0, nil
+}
+
+func (s *NotificationStore) Preferences(ctx context.Context, userID string) (notifications.Preferences, error) {
+	r, err := s.q.GetNotificationPreferences(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notifications.DefaultPreferences(), nil
+	}
+	if err != nil {
+		return notifications.Preferences{}, fmt.Errorf("get notification preferences: %w", err)
+	}
+	return notifications.Preferences{EmailReceipts: r.EmailReceipts, EmailSummaries: r.EmailSummaries, EmailReminders: r.EmailReminders}, nil
+}
+
+func (s *NotificationStore) SetPreferences(ctx context.Context, userID string, p notifications.Preferences) error {
+	_, err := s.q.UpsertNotificationPreferences(ctx, sqlcgen.UpsertNotificationPreferencesParams{
+		UserID: userID, EmailReceipts: p.EmailReceipts, EmailSummaries: p.EmailSummaries, EmailReminders: p.EmailReminders,
+	})
+	if err != nil {
+		return fmt.Errorf("save notification preferences: %w", err)
+	}
+	return nil
 }

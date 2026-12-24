@@ -61,7 +61,7 @@ var blocked = []struct{ m, p, b string }{
 // approved, and how they keep their own data.
 var open = []struct{ m, p, b string }{
 	{"GET", "/me", ""}, {"GET", "/me/export", ""}, {"GET", "/kyc/status", ""}, {"GET", "/profile", ""},
-	{"GET", "/notifications", ""},
+	{"GET", "/notifications", ""}, {"GET", "/me/notification-preferences", ""}, {"PATCH", "/me/notification-preferences", `{"email_receipts":false}`},
 }
 
 func TestUnapprovedUsersAreBlockedFromEveryMoneyRoute(t *testing.T) {

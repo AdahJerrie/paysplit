@@ -22,6 +22,7 @@ import (
 	"paysplit/internal/catalog"
 	"paysplit/internal/config"
 	"paysplit/internal/dashboard"
+	"paysplit/internal/digest"
 	"paysplit/internal/email"
 	"paysplit/internal/export"
 	"paysplit/internal/history"
@@ -107,12 +108,13 @@ func run(log *slog.Logger) error {
 		Queue:    postgres.NewOutboxQueue(pool),
 		Handlers: map[string]worker.Handler{split.TopicTransfer: transfers.Handle},
 	}
+	notices := postgres.NewNoticeStore(pool)
 	if cfg.EmailEnabled() {
 		mailer, err := resend.NewClient(resend.Config{APIKey: cfg.ResendAPIKey, From: cfg.EmailFrom})
 		if err != nil {
 			return err
 		}
-		mails := &email.Handler{Users: users, Sender: mailer, BaseURL: cfg.AppBaseURL, Opener: cipher}
+		mails := &email.Handler{Users: users, Sender: mailer, BaseURL: cfg.AppBaseURL, Opener: cipher, Prefs: notices, Details: notices}
 		outbox.Handlers[split.TopicEmail] = mails.Handle
 	} else {
 		log.Warn("email is not configured: verification and reset emails will wait in the outbox")
@@ -147,7 +149,12 @@ func run(log *slog.Logger) error {
 	idSvc := &identity.Service{
 		OnBurst: func(scope, userID string) {
 			log.Error("failed sign-ins are piling up", "alert", "signin_burst", "scope", scope, "user_id", userID)
-		}, Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
+		}, Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher,
+		Devices: notices,
+		DevicesFailed: func(userID string, err error) {
+			log.Warn("could not record a sign-in network", "user_id", userID, "error", err.Error())
+		},
+	}
 	if cfg.PasswordBreachCheck {
 		breaches, err := hibp.New(cfg.HIBPBaseURL, nil)
 		if err != nil {
@@ -177,7 +184,10 @@ func run(log *slog.Logger) error {
 		flow := &kyc.Flow{
 			Service: kyc.NewService(vendor), Tracker: tracker, Names: users, Vault: postgres.NewIdentifierVault(pool),
 			Cipher: cipher, Limiter: idStore, Audit: audit.Recorder{Sink: auditor},
-			Identifiers: postgres.NewIdentifierVault(pool),
+			Identifiers: postgres.NewIdentifierVault(pool), Notifier: notices,
+			NotifyFailed: func(userID string, err error) {
+				log.Error("could not write the verification notice", "user_id", userID, "error", err.Error())
+			},
 			AuditFailed: func(a audit.Action, err error) {
 				log.Error("audit write failed", "action", string(a), "error", err.Error())
 			},
@@ -255,6 +265,12 @@ func run(log *slog.Logger) error {
 	go func() { errc <- fmt.Errorf("transfer worker: %w", outbox.Run(ctx, 2*time.Second)) }()
 	go func() { errc <- fmt.Errorf("reconciliation: %w", sweeper.Run(ctx, cfg.ReconcileEvery)) }()
 	go func() { errc <- fmt.Errorf("missed-run sweep: %w", catchUp.Run(ctx, time.Minute)) }()
+	if cfg.EmailEnabled() {
+		// The monthly summary and the salary reminder are emails, so there is
+		// nothing to queue while email is off.
+		periodic := &digest.Service{Store: postgres.NewDigestStore(pool)}
+		go periodic.Run(ctx, time.Hour, func(err error) { log.Error("periodic emails failed", "error", err.Error()) })
+	}
 	go func() {
 		log.Info("listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

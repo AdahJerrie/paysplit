@@ -50,6 +50,21 @@ type LedgerAccount struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type LoginDevice struct {
+	UserID      string
+	Fingerprint string
+	FirstSeenAt pgtype.Timestamptz
+	LastSeenAt  pgtype.Timestamptz
+}
+
+type NotificationPreference struct {
+	UserID         string
+	EmailReceipts  bool
+	EmailSummaries bool
+	EmailReminders bool
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type OutboxMessage struct {
 	ID             string
 	Topic          string
