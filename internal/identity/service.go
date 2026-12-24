@@ -40,6 +40,14 @@ const (
 	resetWindow    = time.Hour
 	registerLimit  = 5
 	registerWindow = time.Hour
+
+	// Failed sign-ins that mean someone is guessing: this many across all
+	// accounts in ten minutes, or against one account (from any address) in
+	// fifteen. The first time either is passed in a window, OnBurst is told.
+	burstAllLimit  = 30
+	burstAllWindow = 10 * time.Minute
+	burstOneLimit  = 8
+	burstOneWindow = 15 * time.Minute
 )
 
 type Service struct {
@@ -58,6 +66,11 @@ type Service struct {
 	// BreachLog is told when a breach check could not be made, so an outage
 	// that quietly weakens registration is visible. Ignored when nil.
 	BreachLog func(error)
+	// OnBurst is told once per window when failed sign-ins pile up (scope is
+	// "all_accounts" or "one_account"). userID is the targeted account for
+	// "one_account", empty if the address has no account. It carries no email
+	// address. The server logs it at error level so the host can alert on it.
+	OnBurst func(scope, userID string)
 
 	dummyOnce sync.Once
 	dummyHash string
@@ -211,6 +224,7 @@ func (s *Service) Login(ctx context.Context, rawEmail, password string) (LoginRe
 	}
 	if !found || !ok {
 		s.auditNow(ctx, AuditEvent{ActorID: user.ID, Action: AuditLoginFailed})
+		s.noteFailedSignIn(ctx, email, user.ID)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if !user.Verified() {
@@ -388,6 +402,31 @@ func (s *Service) allow(ctx context.Context, key string, limit int, window time.
 		return ErrRateLimited
 	}
 	return nil
+}
+
+// noteFailedSignIn counts a failed sign-in towards the burst alarms. It never
+// changes the answer to the caller, and a limiter error is ignored: the alarm
+// is a signal, not a gate.
+func (s *Service) noteFailedSignIn(ctx context.Context, email, userID string) {
+	if s.OnBurst == nil {
+		return
+	}
+	for _, b := range []struct {
+		key, scope, who string
+		limit           int
+		window          time.Duration
+	}{
+		{"burst:all", "all_accounts", "", burstAllLimit, burstAllWindow},
+		{"burst:one:" + digest(email), "one_account", userID, burstOneLimit, burstOneWindow},
+	} {
+		under, err := s.Limiter.Allow(ctx, b.key, b.limit, b.window)
+		if err != nil || under {
+			continue
+		}
+		if first, err := s.Limiter.Allow(ctx, "burst-told:"+b.key, 1, b.window); err == nil && first {
+			s.OnBurst(b.scope, b.who)
+		}
+	}
 }
 
 // auditNow records an event in its own transaction. A failed sign-in must be
