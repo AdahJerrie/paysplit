@@ -130,8 +130,9 @@ func (h *handlers) getStatement(w http.ResponseWriter, r *http.Request, p identi
 		h.fail(w, r, err)
 		return
 	}
-	if f := r.URL.Query().Get("format"); f != "" && f != "csv" {
-		h.fail(w, r, errBadRequest("format must be csv"))
+	format := r.URL.Query().Get("format")
+	if format != "" && format != "csv" && format != "pdf" {
+		h.fail(w, r, errBadRequest("format must be csv or pdf"))
 		return
 	}
 	st, err := h.Transactions.Statement(r.Context(), p, *from, *to)
@@ -139,11 +140,16 @@ func (h *handlers) getStatement(w http.ResponseWriter, r *http.Request, p identi
 		h.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="paysplit-statement-%s-to-%s.csv"`, from.Format("2006-01-02"), to.Format("2006-01-02")))
+	name := fmt.Sprintf("paysplit-statement-%s-to-%s", from.Format("2006-01-02"), to.Format("2006-01-02"))
+	write, ctype, ext := st.WriteCSV, "text/csv; charset=utf-8", "csv"
+	if format == "pdf" {
+		write, ctype, ext = st.WritePDF, "application/pdf", "pdf"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, name, ext))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	if err := st.WriteCSV(w); err != nil {
+	if err := write(w); err != nil {
 		h.Log.Warn("statement write failed", "error", err.Error())
 	}
 }

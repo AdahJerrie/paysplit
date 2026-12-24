@@ -156,9 +156,30 @@ func TestStatementIsADownloadableCSV(t *testing.T) {
 	}
 }
 
+func TestStatementCanBeDownloadedAsAPDF(t *testing.T) {
+	r, f := txRig()
+	rec := r.call("GET", "/statements?from=2026-12-01&to=2026-12-31&format=pdf", "", true)
+	h := rec.Header()
+	if rec.Code != 200 || h.Get("Content-Type") != "application/pdf" || h.Get("Cache-Control") != "no-store" ||
+		!strings.Contains(h.Get("Content-Disposition"), `attachment; filename="paysplit-statement-2026-12-01-to-2026-12-31.pdf"`) {
+		t.Fatalf("%d %v", rec.Code, h)
+	}
+	b := rec.Body.String()
+	if !strings.HasPrefix(b, "%PDF-1.4") || !strings.HasSuffix(b, "%%EOF\n") || !strings.Contains(b, "(ps_abc") {
+		t.Fatalf("not the statement: %.80q", b)
+	}
+	if f.user != "u-session" || f.stCalls != 1 {
+		t.Fatalf("%+v", f)
+	}
+	// An explicit csv still gives the CSV.
+	if rec := r.call("GET", "/statements?from=2026-12-01&to=2026-12-31&format=csv", "", true); !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("csv: %v", rec.Header())
+	}
+}
+
 func TestStatementParametersAndErrors(t *testing.T) {
 	r, f := txRig()
-	for _, q := range []string{"", "from=2026-12-01", "to=2026-12-31", "from=2026-12-01&to=bad", "from=2026-12-01&to=2026-12-31&format=pdf"} {
+	for _, q := range []string{"", "from=2026-12-01", "to=2026-12-31", "from=2026-12-01&to=bad", "from=2026-12-01&to=2026-12-31&format=xml"} {
 		f.stCalls = 0
 		if rec := r.call("GET", "/statements?"+q, "", true); rec.Code != 400 || f.stCalls != 0 {
 			t.Errorf("%q gave %d", q, rec.Code)
