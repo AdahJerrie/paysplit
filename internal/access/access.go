@@ -26,6 +26,10 @@ const (
 	ExternalTransfer Action = "external_transfer"
 	WalletToSalary   Action = "wallet_to_salary"
 	CreateSalaryAcct Action = "create_salary_account"
+	// UseService is the gate in front of every money-related area (wallets,
+	// beneficiaries, rules, salary account, history, statements). Until KYC is
+	// approved a user can only sign in, verify and manage their profile.
+	UseService Action = "use_service"
 )
 
 // KYCRequiredError says which action was refused, the user's status, and the

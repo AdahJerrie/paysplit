@@ -18,8 +18,8 @@ type RunNow interface {
 }
 
 func (h *handlers) runNowRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /run-now/preview", h.require(h.runNowPreview))
-	mux.HandleFunc("POST /run-now", h.require(h.runNowConfirm))
+	mux.HandleFunc("GET /run-now/preview", h.approved(h.runNowPreview))
+	mux.HandleFunc("POST /run-now", h.approved(h.runNowConfirm))
 }
 
 type runNowLineJSON struct {

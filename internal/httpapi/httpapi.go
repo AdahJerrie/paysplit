@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"time"
 
+	"paysplit/internal/access"
+	"paysplit/internal/identity"
 	"paysplit/internal/webhook"
 )
 
@@ -52,6 +54,11 @@ type Deps struct {
 	// KYCReturnURL is where GET /kyc/liveness/return sends the user once the
 	// check is done (with kyc_status=... added). Empty shows a plain page.
 	KYCReturnURL string
+	// Gate refuses the money-related areas to anyone whose email is not
+	// verified or whose KYC is not approved (ADR-049). access.Guard implements
+	// it. Left nil, those areas are open to every signed-in user, so the
+	// server always sets it.
+	Gate Gate
 	// Dashboard and Profiles enable GET /dashboard and GET/PUT /profile.
 	Dashboard Dashboard
 	Profiles  Profiles
@@ -80,6 +87,11 @@ type Deps struct {
 	// Edge adds CORS, the cross-site write check and rate limits in front of
 	// the router. The zero value leaves the router as it is.
 	Edge Edge
+}
+
+// Gate decides whether a signed-in user may use the money-related areas.
+type Gate interface {
+	RequireDisbursement(ctx context.Context, p identity.Principal, a access.Action) error
 }
 
 // New returns the router. Patterns carry the method, so a wrong method is a 405.

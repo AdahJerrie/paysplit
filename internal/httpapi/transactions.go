@@ -19,10 +19,10 @@ type Transactions interface {
 }
 
 func (h *handlers) transactionRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /transactions", h.require(h.listTransactions))
-	mux.HandleFunc("GET /transactions/{id}", h.require(h.getTransaction))
-	mux.HandleFunc("GET /transactions/{id}/receipt", h.require(h.getReceipt))
-	mux.HandleFunc("GET /statements", h.require(h.getStatement))
+	mux.HandleFunc("GET /transactions", h.approved(h.listTransactions))
+	mux.HandleFunc("GET /transactions/{id}", h.approved(h.getTransaction))
+	mux.HandleFunc("GET /transactions/{id}/receipt", h.approved(h.getReceipt))
+	mux.HandleFunc("GET /statements", h.approved(h.getStatement))
 }
 
 type transactionJSON struct {

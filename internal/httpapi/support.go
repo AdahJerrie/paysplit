@@ -48,6 +48,21 @@ func (h *handlers) require(next authed) http.HandlerFunc {
 	}
 }
 
+// approved is require plus the approval gate: the caller must also have a
+// verified email and approved KYC. A refusal is the same 403 kyc_required (with
+// the next step) that the restricted actions give, and it is audited.
+func (h *handlers) approved(next authed) http.HandlerFunc {
+	return h.require(func(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+		if h.Gate != nil {
+			if err := h.Gate.RequireDisbursement(r.Context(), p, access.UseService); err != nil {
+				h.fail(w, r, err)
+				return
+			}
+		}
+		next(w, r, p)
+	})
+}
+
 // decode reads a JSON body: JSON content type only (a browser cannot send that
 // cross-site without a preflight), size-limited, no unknown fields, one value.
 func decode(w http.ResponseWriter, r *http.Request, v any) error {

@@ -35,25 +35,25 @@ type Catalog interface {
 }
 
 func (h *handlers) customerRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /wallets", h.require(h.listWallets))
-	mux.HandleFunc("POST /wallets", h.require(h.createWallet))
-	mux.HandleFunc("GET /wallets/{id}", h.require(h.getWallet))
-	mux.HandleFunc("PATCH /wallets/{id}", h.require(h.updateWallet))
-	mux.HandleFunc("DELETE /wallets/{id}", h.require(h.deleteWallet))
+	mux.HandleFunc("GET /wallets", h.approved(h.listWallets))
+	mux.HandleFunc("POST /wallets", h.approved(h.createWallet))
+	mux.HandleFunc("GET /wallets/{id}", h.approved(h.getWallet))
+	mux.HandleFunc("PATCH /wallets/{id}", h.approved(h.updateWallet))
+	mux.HandleFunc("DELETE /wallets/{id}", h.approved(h.deleteWallet))
 
-	mux.HandleFunc("GET /beneficiaries", h.require(h.listBeneficiaries))
-	mux.HandleFunc("POST /beneficiaries", h.require(h.createBeneficiary))
-	mux.HandleFunc("GET /beneficiaries/{id}", h.require(h.getBeneficiary))
-	mux.HandleFunc("PATCH /beneficiaries/{id}", h.require(h.updateBeneficiary))
-	mux.HandleFunc("DELETE /beneficiaries/{id}", h.require(h.deleteBeneficiary))
+	mux.HandleFunc("GET /beneficiaries", h.approved(h.listBeneficiaries))
+	mux.HandleFunc("POST /beneficiaries", h.approved(h.createBeneficiary))
+	mux.HandleFunc("GET /beneficiaries/{id}", h.approved(h.getBeneficiary))
+	mux.HandleFunc("PATCH /beneficiaries/{id}", h.approved(h.updateBeneficiary))
+	mux.HandleFunc("DELETE /beneficiaries/{id}", h.approved(h.deleteBeneficiary))
 
-	mux.HandleFunc("GET /rules", h.require(h.listRules))
-	mux.HandleFunc("POST /rules", h.require(h.createRule))
-	mux.HandleFunc("GET /rules/{id}", h.require(h.getRule))
-	mux.HandleFunc("PATCH /rules/{id}", h.require(h.updateRule))
-	mux.HandleFunc("POST /rules/{id}/activate", h.require(h.activateRule))
-	mux.HandleFunc("POST /rules/{id}/pause", h.require(h.pauseRule))
-	mux.HandleFunc("DELETE /rules/{id}", h.require(h.deleteRule))
+	mux.HandleFunc("GET /rules", h.approved(h.listRules))
+	mux.HandleFunc("POST /rules", h.approved(h.createRule))
+	mux.HandleFunc("GET /rules/{id}", h.approved(h.getRule))
+	mux.HandleFunc("PATCH /rules/{id}", h.approved(h.updateRule))
+	mux.HandleFunc("POST /rules/{id}/activate", h.approved(h.activateRule))
+	mux.HandleFunc("POST /rules/{id}/pause", h.approved(h.pauseRule))
+	mux.HandleFunc("DELETE /rules/{id}", h.approved(h.deleteRule))
 }
 
 // ---- views: what leaves the API. Money is integer kobo; an account number is

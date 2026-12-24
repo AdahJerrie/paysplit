@@ -16,7 +16,7 @@ type History interface {
 }
 
 func (h *handlers) historyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /history", h.require(h.listHistory))
+	mux.HandleFunc("GET /history", h.approved(h.listHistory))
 }
 
 type historyLineJSON struct {

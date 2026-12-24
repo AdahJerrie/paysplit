@@ -15,8 +15,8 @@ type SalaryAccounts interface {
 }
 
 func (h *handlers) salaryRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /salary-account", h.require(h.salaryGet))
-	mux.HandleFunc("POST /salary-account", h.require(h.salaryCreate))
+	mux.HandleFunc("GET /salary-account", h.approved(h.salaryGet))
+	mux.HandleFunc("POST /salary-account", h.approved(h.salaryCreate))
 }
 
 type salaryJSON struct {

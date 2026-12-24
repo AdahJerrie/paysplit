@@ -16,7 +16,7 @@ type WalletMover interface {
 }
 
 func (h *handlers) walletMoveRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /wallets/{id}/move-to-salary", h.require(h.walletMove))
+	mux.HandleFunc("POST /wallets/{id}/move-to-salary", h.approved(h.walletMove))
 }
 
 // walletMove moves money from one of the caller's wallets back to their salary

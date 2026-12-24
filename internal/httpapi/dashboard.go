@@ -22,7 +22,7 @@ type Profiles interface {
 }
 
 func (h *handlers) dashboardRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /dashboard", h.require(h.dashboardGet))
+	mux.HandleFunc("GET /dashboard", h.approved(h.dashboardGet))
 }
 
 func (h *handlers) profileRoutes(mux *http.ServeMux) {
