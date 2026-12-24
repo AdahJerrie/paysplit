@@ -79,6 +79,11 @@ type Config struct {
 	AuthRateLimitPerMin int
 	TrustedProxyHops    int
 
+	// MaxWallets and MaxBeneficiaries cap what one user may keep (ADR-049).
+	// Defaults 20 and 50; 0 turns a cap off.
+	MaxWallets       int
+	MaxBeneficiaries int
+
 	// CookieSecure is true unless COOKIE_SECURE is "false" (local http only).
 	CookieSecure bool
 	// CookieSameSite is "lax" (default) or "none". None lets a web app on a
@@ -211,6 +216,8 @@ func Load(getenv func(string) string) (Config, error) {
 	c.RateLimitPerMin = count("RATE_LIMIT_PER_MIN", 120, 100_000)
 	c.AuthRateLimitPerMin = count("AUTH_RATE_LIMIT_PER_MIN", 10, 100_000)
 	c.TrustedProxyHops = count("TRUST_PROXY_HOPS", 0, 5)
+	c.MaxWallets = count("MAX_WALLETS_PER_USER", 20, 1000)
+	c.MaxBeneficiaries = count("MAX_BENEFICIARIES_PER_USER", 50, 1000)
 	c.CookieSecure = true
 	switch strings.ToLower(clean(getenv("COOKIE_SECURE"))) {
 	case "", "true", "1":

@@ -140,6 +140,24 @@ func TestKYCSettings(t *testing.T) {
 	}
 }
 
+func TestPerUserCaps(t *testing.T) {
+	c, err := config.Load(env(nil))
+	if err != nil || c.MaxWallets != 20 || c.MaxBeneficiaries != 50 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = config.Load(env(map[string]string{"MAX_WALLETS_PER_USER": "5", "MAX_BENEFICIARIES_PER_USER": "0"}))
+	if err != nil || c.MaxWallets != 5 || c.MaxBeneficiaries != 0 {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	for _, k := range []string{"MAX_WALLETS_PER_USER", "MAX_BENEFICIARIES_PER_USER"} {
+		for _, v := range []string{"-1", "many", "1001"} {
+			if _, err := config.Load(env(map[string]string{k: v})); err == nil || !strings.Contains(err.Error(), k) {
+				t.Errorf("%s=%s: %v", k, v, err)
+			}
+		}
+	}
+}
+
 func TestLivenessURLs(t *testing.T) {
 	c, err := config.Load(env(nil))
 	if err != nil || c.APIPublicURL != "" || c.KYCReturnURL != "" {

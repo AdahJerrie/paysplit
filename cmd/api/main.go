@@ -144,7 +144,10 @@ func run(log *slog.Logger) error {
 	}
 
 	idStore := postgres.NewIdentityStore(pool)
-	idSvc := &identity.Service{Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
+	idSvc := &identity.Service{
+		OnBurst: func(scope, userID string) {
+			log.Error("failed sign-ins are piling up", "alert", "signin_burst", "scope", scope, "user_id", userID)
+		}, Store: idStore, Hasher: auth.NewArgon2id(), Limiter: idStore, Sealer: cipher}
 	if cfg.PasswordBreachCheck {
 		breaches, err := hibp.New(cfg.HIBPBaseURL, nil)
 		if err != nil {
@@ -158,6 +161,7 @@ func run(log *slog.Logger) error {
 	auditor := access.StoreAuditor{Store: idStore}
 	catSvc := &catalog.Service{
 		Store: postgres.NewCatalogStore(pool), Cipher: cipher, Names: rl.Names,
+		MaxWallets: cfg.MaxWallets, MaxBeneficiaries: cfg.MaxBeneficiaries,
 		Guard: access.Guard{KYC: tracker, Audit: auditor}, Audit: audit.Recorder{Sink: auditor},
 		AuditFailed: func(a audit.Action, err error) {
 			log.Error("audit write failed", "action", string(a), "error", err.Error())
@@ -223,7 +227,8 @@ func run(log *slog.Logger) error {
 		Addr: net.JoinHostPort("", cfg.Port),
 		Handler: httpapi.New(httpapi.Deps{
 			DB: pool, Webhook: webhookSvc, WebhookProvider: rl.Name, WebhookSignatureHeader: rl.WebhookSignatureHeader, Log: log, Identity: idSvc, Catalog: catSvc,
-			KYC: verification, KYCSandbox: cfg.KYCSandboxApprove, KYCReturnURL: cfg.KYCReturnURL, Salary: salary, History: historySvc,
+			Gate: access.Guard{KYC: tracker, Audit: auditor},
+			KYC:  verification, KYCSandbox: cfg.KYCSandboxApprove, KYCReturnURL: cfg.KYCReturnURL, Salary: salary, History: historySvc,
 			Dashboard: dashSvc, Profiles: profileSvc,
 			Transactions:  txSvc,
 			Notifications: noteSvc,

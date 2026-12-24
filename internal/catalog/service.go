@@ -28,6 +28,9 @@ type Service struct {
 	// Names is the provider's name enquiry. Required: a beneficiary is only
 	// saved with the account name the bank returns.
 	Names payment.AccountResolver
+	// MaxWallets and MaxBeneficiaries cap what one user may keep. 0 means no
+	// cap. A user at the cap gets a conflict (409) on the next create.
+	MaxWallets, MaxBeneficiaries int
 	// NewID makes a beneficiary id (the id is part of the encryption context, so
 	// it must exist before the row). Defaults to a random UUID.
 	NewID func() string
@@ -118,6 +121,15 @@ func (s *Service) CreateWallet(ctx context.Context, p identity.Principal, in Wal
 	err := s.Store.RunInTx(ctx, func(tx Tx) error {
 		if err := tx.LockUser(ctx, p.UserID); err != nil {
 			return err
+		}
+		if s.MaxWallets > 0 {
+			have, err := tx.ListWallets(ctx, p.UserID)
+			if err != nil {
+				return err
+			}
+			if len(have) >= s.MaxWallets {
+				return &ConflictError{Reason: fmt.Sprintf("you can keep at most %d wallets; delete one first", s.MaxWallets)}
+			}
 		}
 		w, err := tx.InsertWallet(ctx, Wallet{UserID: p.UserID, Name: in.Name, Category: in.Category,
 			Target: money.Kobo(in.Target), Description: in.Description})
@@ -278,6 +290,11 @@ func (s *Service) CreateBeneficiary(ctx context.Context, p identity.Principal, i
 	if err := in.validate(true); err != nil {
 		return Beneficiary{}, err
 	}
+	// Look at the cap before paying for a name enquiry; the insert checks it
+	// again under the user's lock.
+	if err := s.Store.RunInTx(ctx, func(tx Tx) error { return s.beneficiaryRoom(ctx, tx, p.UserID) }); err != nil {
+		return Beneficiary{}, err
+	}
 	name, err := s.verifiedName(ctx, in.BankCode, in.AccountNumber)
 	if err != nil {
 		return Beneficiary{}, err
@@ -290,11 +307,36 @@ func (s *Service) CreateBeneficiary(ctx context.Context, p identity.Principal, i
 	}
 	b := Beneficiary{ID: id, UserID: p.UserID, Name: in.Name, Category: in.Category, BankCode: in.BankCode,
 		BankName: in.BankName, AccountLast4: secret.Last4(in.AccountNumber), AccountName: in.AccountName, Narration: in.Narration}
-	if err := s.Store.RunInTx(ctx, func(tx Tx) error { return tx.InsertBeneficiary(ctx, b, enc) }); err != nil {
+	if err := s.Store.RunInTx(ctx, func(tx Tx) error {
+		if s.MaxBeneficiaries > 0 {
+			if err := tx.LockUser(ctx, p.UserID); err != nil {
+				return err
+			}
+			if err := s.beneficiaryRoom(ctx, tx, p.UserID); err != nil {
+				return err
+			}
+		}
+		return tx.InsertBeneficiary(ctx, b, enc)
+	}); err != nil {
 		return Beneficiary{}, err
 	}
 	s.record(ctx, p, audit.BeneficiaryAdded, audit.Meta{"beneficiary_id": id})
 	return b, nil
+}
+
+// beneficiaryRoom is a conflict when the user already keeps the most they may.
+func (s *Service) beneficiaryRoom(ctx context.Context, tx Tx, userID string) error {
+	if s.MaxBeneficiaries <= 0 {
+		return nil
+	}
+	have, err := tx.ListBeneficiaries(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if len(have) >= s.MaxBeneficiaries {
+		return &ConflictError{Reason: fmt.Sprintf("you can keep at most %d beneficiaries; delete one first", s.MaxBeneficiaries)}
+	}
+	return nil
 }
 
 func (s *Service) ListBeneficiaries(ctx context.Context, p identity.Principal) ([]Beneficiary, error) {
