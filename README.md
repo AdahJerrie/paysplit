@@ -14,7 +14,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 ## 2. Key Features
 
 - **Accounts:** register, email verification, sign in with a revocable server-side session (HttpOnly cookie), password reset that ends every session.
-- **Identity (KYC):** BVN or NIN lookup matched against the registered name (Bytid), passing only when the provider says `verified` and both names match; the number is stored encrypted and never returned, and one number can verify only one account. Approval also needs a real liveness check: the user takes a Bytid liveness session and its face is matched to the record behind their BVN (a NIN user sends a BVN for this step). Restricted actions are refused until KYC is approved. Approved users have transfer limits (per transfer and per 24 hours).
+- **Identity (KYC):** BVN or NIN lookup matched against the registered name (Bytid), passing only when the provider says `verified` and both names match; the number is stored encrypted and never returned, and one number can verify only one account. Approval also needs a real liveness check: the user takes a Bytid liveness session and its face is matched to the record behind their BVN (a NIN user sends a BVN for this step). Until KYC is approved a user can only sign in, verify, finish verification, edit their profile and read their notifications and data export; every money-related route answers 403 `kyc_required` with the next step (ADR-049). Approved users have transfer limits (per transfer and per 24 hours).
 - **Salary account:** a reserved bank account per user (HePaid virtual account), tied to the user so a payment finds its owner.
 - **Wallets, beneficiaries, rules:** wallets with balances read from the ledger, beneficiaries with encrypted account numbers (shown masked), fixed and percentage rules with priorities.
 - **Money in:** signed HePaid webhooks are verified, recorded once, credited, split and queued for payout in one database transaction.
@@ -86,6 +86,7 @@ make migrate                      # applies db/migrations to TEST_DATABASE_URL
 | `KYC_SANDBOX_APPROVE` | no | `true` lets a user skip liveness in a sandbox demo; refused at start-up unless the HePaid key is a test key, and deliberately absent from `render.yaml` |
 | `RESEND_API_KEY`, `EMAIL_FROM`, `APP_BASE_URL` | all or none | email; without them emails wait in the outbox |
 | `ALLOWED_ORIGINS` | no | browser apps allowed to call the API, exact origins separated by commas (`https://app.example.com`); empty means no CORS headers |
+| `MAX_WALLETS_PER_USER`, `MAX_BENEFICIARIES_PER_USER` | no | most wallets (default 20) and beneficiaries (default 50) one user may keep; `0` turns a cap off; the next create answers 409 |
 | `RATE_LIMIT_PER_MIN`, `AUTH_RATE_LIMIT_PER_MIN` | no | per-client limits: 120 a minute in general and 10 a minute for `POST /auth/*`, `POST /kyc/*` and `POST /salary-account`; `0` turns one off. `/health` and the webhook are never limited |
 | `TRUST_PROXY_HOPS` | no | how many proxies in front append to `X-Forwarded-For`; default `0` (the socket address is the client). **Behind Render set this**, or every user shares one limit; see `docs/DEPLOYMENT.md` |
 | `COOKIE_SAMESITE` | no | `lax` (default) or `none`; `none` lets a web app on a different site send the session cookie and needs `COOKIE_SECURE=true` and `ALLOWED_ORIGINS` |

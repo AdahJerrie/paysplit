@@ -42,7 +42,7 @@ Passwords need 10 to 128 characters with a letter and a number. Also: `POST /aut
 
 ## 2. Identity (KYC)
 
-Restricted actions (activating a rule, creating the salary account) need an approved identity.
+Until the identity is approved, a user can only reach `/auth/*`, `/me`, `/me/export`, `/kyc/*`, `/profile` and `/notifications`. Wallets, beneficiaries, rules, the salary account, Run Now, history, dashboard, transactions and statements all answer 403 `kyc_required`, with `kyc_status` and `next_step` in the body (ADR-049).
 
 ```bash
 # A real BVN lookup, matched against the name registered above. A NIN works the same way: {"nin":"..."}.

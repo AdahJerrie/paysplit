@@ -660,7 +660,8 @@ paths:
       - KYC
       summary: Start the liveness check
       operationId: post_kyc_liveness_start
-      description: Opens a liveness session at Bytid for a user whose BVN has passed, and returns the link the user opens
+      description: >-
+        Opens a liveness session at Bytid for a user whose BVN has passed, and returns the link the user opens
         to take it (a phone or a computer with a camera, 3 tries). The link is a secret for this user only and is not
         stored. Starting a new check replaces the open one. At most 5 starts an hour. Needs a verified email and a
         passed BVN identity step; a user who verified with a NIN gets `bvn_required` and sends a BVN with
@@ -716,7 +717,8 @@ paths:
       - KYC
       summary: Finish the liveness check
       operationId: post_kyc_liveness_complete
-      description: Takes no body. Asks Bytid for the state of the caller's own open session (nothing from the request is
+      description: >-
+        Takes no body. Asks Bytid for the state of the caller's own open session (nothing from the request is
         trusted). A session still pending changes nothing; one that failed or expired is closed and the user starts a
         new one. A passed session is matched against the user's own stored BVN: a matching face passes the liveness step
         (and approves the user once identity has passed too), a face that does not match fails it (`rejected`) and the
@@ -775,7 +777,8 @@ paths:
       - KYC
       summary: Where Bytid sends the user after the liveness check
       operationId: get_kyc_liveness_return
-      description: Does exactly what `POST /kyc/liveness/complete` does, for the signed-in user, and ignores the query
+      description: >-
+        Does exactly what `POST /kyc/liveness/complete` does, for the signed-in user, and ignores the query
         string (Bytid adds the session id and a status, but anyone can type those into a URL, so they are never used).
         Then redirects (303) to `KYC_RETURN_URL` with `kyc_status=` added, or, when none is set, shows a plain page with
         the status. The redirect target comes only from the server's configuration. Errors are the JSON errors of
@@ -919,6 +922,12 @@ paths:
       summary: Show the salary account
       operationId: get_salary_account
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -958,6 +967,12 @@ paths:
         status, or awaiting_split if the credit has not been split yet. remainder_kobo is what stays in the salary
         account; failed, reversed and skipped lines do not count as allocated.'
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1057,6 +1072,12 @@ paths:
         is true when the expected day has passed with no credit this month. prompts lists what the user still has
         to do. Null fields mean not set up yet.
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1246,6 +1267,12 @@ paths:
         failed, reversed. Query: type, status, destination_id, from and to (YYYY-MM-DD, both days included, Lagos
         time), q (reference or description), limit (1-100), offset. Skipped rules are not transactions; see /history.'
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1338,6 +1365,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1416,6 +1449,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1485,6 +1524,12 @@ paths:
         a header, one row per transaction oldest first, then totals (received, allocated, pending) that equal the
         sums of the rows. Amounts are in naira with two decimals and in kobo.'
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: CSV file download
           content:
@@ -1806,6 +1851,12 @@ paths:
       summary: List wallets with balances from the ledger
       operationId: get_wallets
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -1875,6 +1926,12 @@ paths:
               target_kobo: 0
               description: Yearly rent pot
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '201':
           description: Created
           content:
@@ -2033,6 +2090,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2151,6 +2214,12 @@ paths:
               target_kobo: 0
               description: Yearly rent pot
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2217,6 +2286,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '204':
           description: Deleted
         '404':
@@ -2238,6 +2313,12 @@ paths:
       summary: List beneficiaries (account numbers masked)
       operationId: get_beneficiaries
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2321,6 +2402,12 @@ paths:
               account_number: 0123456789
               narration: Monthly support
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '201':
           description: Created
           content:
@@ -2395,6 +2482,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2487,6 +2580,12 @@ paths:
               account_number: 0123456789
               narration: Monthly support
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2559,6 +2658,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '204':
           description: Deleted
         '404':
@@ -2580,6 +2685,12 @@ paths:
       summary: List rules
       operationId: get_rules
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2667,6 +2778,12 @@ paths:
               bps: 2000
               priority: 1
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '201':
           description: Created
           content:
@@ -2753,6 +2870,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2854,6 +2977,12 @@ paths:
               bps: 2000
               priority: 1
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
@@ -2929,6 +3058,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '204':
           description: Deleted
         '404':
@@ -3034,6 +3169,12 @@ paths:
           type: string
           format: uuid
       responses:
+        '403':
+          description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: OK
           content:
