@@ -19,6 +19,9 @@ const (
 // ErrNotFound means there is no such notification for this user.
 var ErrNotFound = errors.New("notification not found")
 
+// ErrEmptyPatch means a preferences update named no known field.
+var ErrEmptyPatch = errors.New("no preference to change")
+
 type Item struct {
 	ID        string
 	Kind      string
@@ -36,6 +39,47 @@ type Page struct {
 	HasMore bool
 }
 
+// Preferences are the optional emails a user wants. Security and compliance
+// emails (sign-in alerts, KYC results, failed or reversed transfers, skipped
+// rules, password and beneficiary changes) are not listed because they are
+// always sent.
+type Preferences struct {
+	EmailReceipts  bool // salary received, a receipt per transfer, split completed
+	EmailSummaries bool // the monthly summary
+	EmailReminders bool // the reminder before the expected salary date
+}
+
+// DefaultPreferences is what a user who never chose gets: everything on.
+func DefaultPreferences() Preferences {
+	return Preferences{EmailReceipts: true, EmailSummaries: true, EmailReminders: true}
+}
+
+// PreferencesPatch changes only the fields that are set.
+type PreferencesPatch struct {
+	EmailReceipts  *bool
+	EmailSummaries *bool
+	EmailReminders *bool
+}
+
+// Apply returns p with the patch applied.
+func (patch PreferencesPatch) Apply(p Preferences) Preferences {
+	if patch.EmailReceipts != nil {
+		p.EmailReceipts = *patch.EmailReceipts
+	}
+	if patch.EmailSummaries != nil {
+		p.EmailSummaries = *patch.EmailSummaries
+	}
+	if patch.EmailReminders != nil {
+		p.EmailReminders = *patch.EmailReminders
+	}
+	return p
+}
+
+// Empty is true when the patch changes nothing.
+func (patch PreferencesPatch) Empty() bool {
+	return patch.EmailReceipts == nil && patch.EmailSummaries == nil && patch.EmailReminders == nil
+}
+
 // Store reads and updates one user's notifications. Every method takes the
 // user id, so one user can never touch another's rows.
 type Store interface {
@@ -43,6 +87,9 @@ type Store interface {
 	CountUnread(ctx context.Context, userID string) (int, error)
 	// MarkRead sets read_at once; false means no such unread-or-read row of this user.
 	MarkRead(ctx context.Context, userID, id string) (bool, error)
+	// Preferences returns the user's choices, or DefaultPreferences if none were saved.
+	Preferences(ctx context.Context, userID string) (Preferences, error)
+	SetPreferences(ctx context.Context, userID string, p Preferences) error
 }
 
 type Service struct{ Store Store }
@@ -81,4 +128,32 @@ func (s *Service) MarkRead(ctx context.Context, p identity.Principal, id string)
 		return ErrNotFound
 	}
 	return nil
+}
+
+// Preferences returns the signed-in user's email choices.
+func (s *Service) Preferences(ctx context.Context, p identity.Principal) (Preferences, error) {
+	if p.UserID == "" {
+		return Preferences{}, identity.ErrUnauthenticated
+	}
+	return s.Store.Preferences(ctx, p.UserID)
+}
+
+// UpdatePreferences applies a patch and returns the result. An empty patch is
+// refused so a typo in a field name does not look like success.
+func (s *Service) UpdatePreferences(ctx context.Context, p identity.Principal, patch PreferencesPatch) (Preferences, error) {
+	if p.UserID == "" {
+		return Preferences{}, identity.ErrUnauthenticated
+	}
+	if patch.Empty() {
+		return Preferences{}, ErrEmptyPatch
+	}
+	cur, err := s.Store.Preferences(ctx, p.UserID)
+	if err != nil {
+		return Preferences{}, err
+	}
+	next := patch.Apply(cur)
+	if err := s.Store.SetPreferences(ctx, p.UserID, next); err != nil {
+		return Preferences{}, err
+	}
+	return next, nil
 }

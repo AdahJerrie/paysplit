@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"paysplit/internal/money"
 	"paysplit/internal/secret"
@@ -18,6 +19,9 @@ func Render(j Job, r Recipient, baseURL string) (subject, text string, err error
 		hello = "Hello,"
 	}
 	body := func(lines ...string) string {
+		if CategoryOf(j.Template) != "" {
+			lines = append(lines, "", "You can turn emails like this off in your notification settings (PATCH /me/notification-preferences).")
+		}
 		return hello + "\n\n" + strings.Join(lines, "\n") + "\n\n- PaySplit\n"
 	}
 	switch j.Template {
@@ -78,6 +82,80 @@ func Render(j Job, r Recipient, baseURL string) (subject, text string, err error
 		return "A split was skipped", body(
 			"One of your rules needed "+want+" but only "+have+" was left, so it was skipped.",
 			"Your other rules ran as usual."), nil
+	case "transfer_receipt":
+		amt, err := naira(j, "amount_kobo")
+		if err != nil {
+			return "", "", err
+		}
+		lines := []string{"Receipt for a transfer from your salary split:", "Amount: " + amt}
+		if to := optText(j, "destination_name"); to != "" {
+			lines = append(lines, "To: "+to)
+		}
+		if rule := optText(j, "rule_name"); rule != "" {
+			lines = append(lines, "Rule: "+rule)
+		}
+		return "Receipt: " + amt + " sent", body(lines...), nil
+	case "split_completed":
+		return splitCompleted(j, body)
+	case "kyc_result":
+		switch j.Data["status"] {
+		case "approved":
+			return "Your identity is verified", body(
+				"Your identity check is complete and your account is approved.",
+				"You can now set up your salary account and split rules."), nil
+		case "rejected":
+			return "We could not verify your identity", body(
+				"Your identity check did not pass, so your account stays locked.",
+				"Sign in to see what happened and what you can do next."), nil
+		}
+		return "", "", ErrBadJob
+	case "new_login":
+		when, err := whenField(j, "at")
+		if err != nil {
+			return "", "", err
+		}
+		net, err := textField(j, "network")
+		if err != nil {
+			return "", "", err
+		}
+		return "New sign-in to your account", body(
+			"Your PaySplit account was just signed in to from a network we had not seen before.",
+			"When: "+when, "Network: "+net,
+			"If this was you, you can ignore this email.",
+			"If it was not you, reset your password now: that signs out every device."), nil
+	case "monthly_summary":
+		month, err := monthField(j, "month")
+		if err != nil {
+			return "", "", err
+		}
+		got, err := naira(j, "received_kobo")
+		if err != nil {
+			return "", "", err
+		}
+		moved, err := naira(j, "moved_kobo")
+		if err != nil {
+			return "", "", err
+		}
+		n, err := intField(j, "credits")
+		if err != nil || n < 0 {
+			return "", "", ErrBadJob
+		}
+		pay := "payment"
+		if n != 1 {
+			pay = "payments"
+		}
+		return "Your PaySplit summary for " + month, body(
+			fmt.Sprintf("Here is your month, %s:", month),
+			fmt.Sprintf("Salary received: %s (%d %s)", got, n, pay),
+			"Moved out by your rules: "+moved), nil
+	case "split_reminder":
+		date, err := dateField(j, "date")
+		if err != nil {
+			return "", "", err
+		}
+		return "Your salary is expected on " + date, body(
+			"Your salary is expected on "+date+".",
+			"Your active split rules will run when it arrives. Check them now if anything has changed."), nil
 	case "beneficiary_changed":
 		bank, err := textField(j, "bank")
 		if err != nil {
@@ -93,6 +171,76 @@ func Render(j Job, r Recipient, baseURL string) (subject, text string, err error
 			"If this was not you, sign in and change it back, then reset your password."), nil
 	}
 	return "", "", ErrUnknownTemplate
+}
+
+// splitCompleted words the email for a finished split. The counts come from
+// the lookup made when the email is sent; without them the email is still true.
+func splitCompleted(j Job, body func(...string) string) (string, string, error) {
+	status, _ := j.Data["status"].(string)
+	head := "Your salary split is done"
+	switch status {
+	case "successful":
+	case "partially_completed":
+		head = "Your salary split is done, with some rules not paid"
+	case "failed":
+		head = "Your salary split did not pay anything"
+	default:
+		return "", "", ErrBadJob
+	}
+	lines := []string{head + "."}
+	paid, e1 := intField(j, "paid")
+	total, e2 := intField(j, "total")
+	if e1 == nil && e2 == nil {
+		lines = append(lines, fmt.Sprintf("Transfers paid: %d of %d", paid, total))
+	}
+	if got, err := naira(j, "credited_kobo"); err == nil {
+		lines = append(lines, "Salary received: "+got)
+	}
+	if moved, err := naira(j, "moved_kobo"); err == nil {
+		lines = append(lines, "Moved out: "+moved)
+	}
+	if status != "successful" {
+		lines = append(lines, "Sign in to see which rules were skipped or failed. Money that was not sent stays in your salary account.")
+	}
+	return head, body(lines...), nil
+}
+
+// optText is textField for a value that may be missing.
+func optText(j Job, key string) string {
+	s, _ := j.Data[key].(string)
+	return oneLine(s)
+}
+
+var wat = time.FixedZone("WAT", 3600)
+
+// whenField reads an RFC 3339 time and shows it in West Africa Time.
+func whenField(j Job, key string) (string, error) {
+	s, _ := j.Data[key].(string)
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return "", ErrBadJob
+	}
+	return t.In(wat).Format("2 Jan 2006, 15:04") + " WAT", nil
+}
+
+// dateField reads a YYYY-MM-DD date.
+func dateField(j Job, key string) (string, error) {
+	s, _ := j.Data[key].(string)
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return "", ErrBadJob
+	}
+	return t.Format("2 January 2006"), nil
+}
+
+// monthField reads YYYY-MM.
+func monthField(j Job, key string) (string, error) {
+	s, _ := j.Data[key].(string)
+	t, err := time.Parse("2006-01", s)
+	if err != nil {
+		return "", ErrBadJob
+	}
+	return t.Format("January 2006"), nil
 }
 
 // textField reads a one-line string from the job's data.

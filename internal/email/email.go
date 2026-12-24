@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"paysplit/internal/secret"
@@ -51,6 +52,53 @@ type Users interface {
 	Recipient(ctx context.Context, userID string) (Recipient, error)
 }
 
+// Optional emails belong to a category the user can switch off. Every other
+// template is a security or compliance email and is always sent.
+const (
+	CategoryReceipts  = "receipts"
+	CategorySummaries = "summaries"
+	CategoryReminders = "reminders"
+)
+
+var optionalTemplates = map[string]string{
+	"salary_received":  CategoryReceipts,
+	"transfer_receipt": CategoryReceipts,
+	"split_completed":  CategoryReceipts,
+	"monthly_summary":  CategorySummaries,
+	"split_reminder":   CategoryReminders,
+}
+
+// CategoryOf returns the category of an optional template, or "" for a
+// template that is always sent.
+func CategoryOf(template string) string { return optionalTemplates[template] }
+
+// Preferences says whether a user wants a category of optional email.
+type Preferences interface {
+	Allows(ctx context.Context, userID, category string) (bool, error)
+}
+
+// ErrNoDetails means the lookup found nothing to add to a job. The email is
+// still sent, without the extra names.
+var ErrNoDetails = errors.New("no details found")
+
+// LineInfo names what one transfer line paid.
+type LineInfo struct{ Rule, Destination string }
+
+// ExecutionInfo is how a split turned out, read when the email is sent.
+type ExecutionInfo struct {
+	Status       string
+	CreditedKobo int64
+	MovedKobo    int64
+	Paid, Total  int
+}
+
+// Details adds the facts a receipt shows that the queued job does not carry.
+// A user id is always part of the lookup, so a job can only read its own user's rows.
+type Details interface {
+	Line(ctx context.Context, userID, lineKey string) (LineInfo, error)
+	Execution(ctx context.Context, userID, executionID string) (ExecutionInfo, error)
+}
+
 // Job is the payload of an email.send outbox message.
 type Job struct {
 	Template string         `json:"template"`
@@ -82,6 +130,11 @@ type Handler struct {
 	// Opener unseals one-time tokens that identity queued encrypted. Without it
 	// a job that carries a sealed token cannot be sent.
 	Opener Opener
+	// Prefs is asked before an optional email is sent; an opted-out user gets
+	// nothing. Nil sends everything.
+	Prefs Preferences
+	// Details fills in receipt facts. Nil sends receipts without them.
+	Details Details
 }
 
 // Handle renders and sends one job. Errors never carry the address, the token
@@ -93,6 +146,18 @@ func (h *Handler) Handle(ctx context.Context, m worker.Message) error {
 	}
 	if err := h.unseal(&job); err != nil {
 		return fmt.Errorf("%w: %v", worker.ErrPermanent, err)
+	}
+	if cat := CategoryOf(job.Template); cat != "" && h.Prefs != nil {
+		ok, err := h.Prefs.Allows(ctx, job.UserID, cat)
+		if err != nil {
+			return fmt.Errorf("look up preferences: %w", err)
+		}
+		if !ok {
+			return nil // the user turned this kind of email off
+		}
+	}
+	if err := h.enrich(ctx, &job); err != nil {
+		return err
 	}
 	rcpt, err := h.Users.Recipient(ctx, job.UserID)
 	switch {
@@ -114,6 +179,49 @@ func (h *Handler) Handle(ctx context.Context, m worker.Message) error {
 	default:
 		return fmt.Errorf("send: %w", err)
 	}
+}
+
+// enrich adds receipt facts to the job, in memory only. A missing row is not
+// an error (the email goes without the names); a failing lookup is retried.
+func (h *Handler) enrich(ctx context.Context, job *Job) error {
+	if h.Details == nil {
+		return nil
+	}
+	if job.Data == nil {
+		job.Data = map[string]any{}
+	}
+	switch job.Template {
+	case "transfer_receipt":
+		key, _ := job.Data["line_key"].(string)
+		if key == "" {
+			return nil
+		}
+		li, err := h.Details.Line(ctx, job.UserID, key)
+		switch {
+		case errors.Is(err, ErrNoDetails):
+		case err != nil:
+			return fmt.Errorf("look up receipt: %w", err)
+		default:
+			job.Data["rule_name"], job.Data["destination_name"] = li.Rule, li.Destination
+		}
+	case "split_completed":
+		id, _ := job.Data["execution_id"].(string)
+		if id == "" {
+			return nil
+		}
+		ei, err := h.Details.Execution(ctx, job.UserID, id)
+		switch {
+		case errors.Is(err, ErrNoDetails):
+		case err != nil:
+			return fmt.Errorf("look up split: %w", err)
+		default:
+			num := func(n int64) json.Number { return json.Number(strconv.FormatInt(n, 10)) }
+			job.Data["status"] = ei.Status
+			job.Data["credited_kobo"], job.Data["moved_kobo"] = num(ei.CreditedKobo), num(ei.MovedKobo)
+			job.Data["paid"], job.Data["total"] = num(int64(ei.Paid)), num(int64(ei.Total))
+		}
+	}
+	return nil
 }
 
 // unseal turns a sealed token back into the raw one, in memory only. The error
