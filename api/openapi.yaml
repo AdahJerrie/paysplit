@@ -1648,6 +1648,83 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /me/notification-preferences:
+    get:
+      tags:
+      - Notifications
+      summary: Which optional emails I want
+      operationId: get_me_notification_preferences
+      description: >-
+        Needs a session; open to every signed-in user. A user who never chose gets everything on. Security and
+        compliance emails are not listed here because they are always sent (verification and password emails, a new
+        sign-in, the identity result, failed or reversed transfers, skipped rules, beneficiary changes).
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+              example:
+                email_receipts: true
+                email_summaries: true
+                email_reminders: true
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    patch:
+      tags:
+      - Notifications
+      summary: Turn optional emails on or off
+      operationId: patch_me_notification_preferences
+      description: >-
+        Send only the fields to change. `email_receipts` covers the salary received email, a receipt for each paid
+        transfer and the split completed email; `email_summaries` the monthly summary; `email_reminders` the reminder
+        the day before the expected salary date. The choice is checked when an email is sent, so it also stops
+        emails already queued. A body with none of the three fields is a 422; any other field is a 400.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email_receipts:
+                  type: boolean
+                email_summaries:
+                  type: boolean
+                email_reminders:
+                  type: boolean
+            example:
+              email_summaries: false
+      responses:
+        '200':
+          description: The preferences after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '400':
+          description: bad_request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: unauthenticated or invalid_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation (no known field sent)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /run-now/preview:
     get:
       tags:
@@ -3239,6 +3316,15 @@ components:
       in: cookie
       name: paysplit_session
   schemas:
+    NotificationPreferences:
+      type: object
+      properties:
+        email_receipts:
+          type: boolean
+        email_summaries:
+          type: boolean
+        email_reminders:
+          type: boolean
     WalletMove:
       type: object
       properties:

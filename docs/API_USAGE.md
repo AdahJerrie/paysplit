@@ -42,7 +42,7 @@ Passwords need 10 to 128 characters with a letter and a number. Also: `POST /aut
 
 ## 2. Identity (KYC)
 
-Until the identity is approved, a user can only reach `/auth/*`, `/me`, `/me/export`, `/kyc/*`, `/profile` and `/notifications`. Wallets, beneficiaries, rules, the salary account, Run Now, history, dashboard, transactions and statements all answer 403 `kyc_required`, with `kyc_status` and `next_step` in the body (ADR-049).
+Until the identity is approved, a user can only reach `/auth/*`, `/me`, `/me/export`, `/kyc/*`, `/profile`, `/notifications` and `/me/notification-preferences`. Wallets, beneficiaries, rules, the salary account, Run Now, history, dashboard, transactions and statements all answer 403 `kyc_required`, with `kyc_status` and `next_step` in the body (ADR-049).
 
 ```bash
 # A real BVN lookup, matched against the name registered above. A NIN works the same way: {"nin":"..."}.
@@ -148,6 +148,8 @@ curl -s -b c.jar -H "$H" -H "Idempotency-Key: move-$(uuidgen)" -d '{"amount_kobo
 ## 7. Notifications
 
 `GET /notifications?unread=true&limit=20&offset=0` lists in-app notifications (salary received, split executed, insufficient funds, transfer problems) with an `unread` count. `POST /notifications/{id}/read` marks one read (204; 404 if it is not yours).
+
+**Emails (ADR-051).** Besides the verification and password emails, PaySplit emails the user when: the identity check ends (approved or rejected, also an in-app notice), a transfer is paid (a receipt per transfer) and a split is finished, a transfer fails or is reversed, a rule is skipped, a beneficiary's bank details change, and when the account is signed in to from a network not used before. Twice on the calendar: a summary of last month on the 1st (from 08:00 WAT, only if salary arrived) and a reminder the day before `expected_salary_day`. `GET /me/notification-preferences` shows, and `PATCH /me/notification-preferences` changes, three switches: `email_receipts` (salary received, receipts, split finished), `email_summaries` and `email_reminders`; send only the fields to change, for example `{"email_summaries": false}`. Everything else, the security and compliance emails, is always sent. A switch is checked when the email is sent, so turning it off also stops emails already waiting. Emails need `RESEND_API_KEY`; while Resend has no verified domain it delivers only to the account owner's own address.
 
 ## 8. Money in (provider webhook)
 

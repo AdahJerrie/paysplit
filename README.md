@@ -126,6 +126,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `GET /run-now/preview`, `POST /run-now` | split a credit that was not split automatically (preview, then confirm with the preview's `plan_hash`) |
 | `POST /wallets/{id}/move-to-salary` | move money from a wallet back to the salary account (internal, no fee, needs an `Idempotency-Key` header) |
 | `GET /notifications`, `POST /notifications/{id}/read` | in-app notifications |
+| `GET`/`PATCH /me/notification-preferences` | which optional emails I want: receipts, monthly summary, salary reminder (ADR-051) |
 | `GET /history?limit=&offset=` | salary credits newest first, each with its split lines and the remainder |
 | `GET`/`POST /wallets`, `GET`/`PATCH`/`DELETE /wallets/{id}` | wallets; the detail view has ledger totals, target progress, the linked rule and recent activity |
 | `GET`/`POST /beneficiaries`, `GET`/`PATCH`/`DELETE /beneficiaries/{id}` | beneficiaries (account numbers masked); the detail view has the linked rule and recent transfers |

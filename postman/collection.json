@@ -712,6 +712,56 @@
               ]
             }
           }
+        },
+        {
+          "name": "GET /me/notification-preferences - Which optional emails I want",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/me/notification-preferences",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "me",
+                "notification-preferences"
+              ]
+            },
+            "description": "Needs a session. A user who never chose gets everything on. Security emails are always sent."
+          }
+        },
+        {
+          "name": "PATCH /me/notification-preferences - Turn optional emails on or off",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/me/notification-preferences",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "me",
+                "notification-preferences"
+              ]
+            },
+            "description": "Send only the fields to change: email_receipts, email_summaries, email_reminders. An empty body is a 422.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email_summaries\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         }
       ]
     },
