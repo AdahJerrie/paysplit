@@ -1518,11 +1518,12 @@ paths:
     get:
       tags:
       - Transactions
-      summary: CSV statement for a period
+      summary: CSV or PDF statement for a period
       operationId: get_statements
-      description: 'Query: from and to (YYYY-MM-DD, required, at most 366 days apart), format=csv. Downloads a CSV:
-        a header, one row per transaction oldest first, then totals (received, allocated, pending) that equal the
-        sums of the rows. Amounts are in naira with two decimals and in kobo.'
+      description: 'Query: from and to (YYYY-MM-DD, required, at most 366 days apart) and format, `csv` (the default)
+        or `pdf`. Downloads a file with one row per transaction oldest first, then totals (received, allocated,
+        pending, moved back) that equal the sums of the rows. The CSV has amounts in naira and in kobo; the PDF is a
+        landscape A4 table in naira with page numbers. Any other format is 400.'
       responses:
         '403':
           description: kyc_required (identity not approved; the body has kyc_status and next_step) or email_not_verified

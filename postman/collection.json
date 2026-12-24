@@ -651,7 +651,7 @@
           }
         },
         {
-          "name": "GET /statements - CSV statement for a period",
+          "name": "GET /statements - CSV or PDF statement for a period",
           "request": {
             "method": "GET",
             "header": [],
@@ -664,7 +664,7 @@
                 "statements"
               ]
             },
-            "description": "Query: from and to (YYYY-MM-DD, required, at most 366 days apart), format=csv. Downloads a CSV: a header, one row per transaction oldest first, then totals (received, allocated, pending) that equal the sums of the rows. Amounts are in naira with two decimals and in kobo."
+            "description": "Query: from and to (YYYY-MM-DD, required, at most 366 days apart), format=csv (default) or format=pdf. Downloads a file with one row per transaction oldest first, then totals (received, allocated, pending, moved back) that equal the sums of the rows."
           }
         }
       ]

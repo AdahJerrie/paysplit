@@ -22,7 +22,7 @@ The hard part is not the splitting, it is **never losing or duplicating money**:
 - **Double-entry ledger** with a database-enforced balance check, insert-only postings and an audit log that refuses personal data.
 - **Email** through a transactional outbox (verification, reset, salary received, transfer failed or reversed).
 
-Not built (listed honestly in section 13): PDF statements, admin endpoints.
+Not built (listed honestly in section 13): admin endpoints.
 
 ## 3. Architecture & Approach
 
@@ -121,7 +121,7 @@ The API, the transfer worker, the email worker, the reconciliation sweep and the
 | `GET /kyc/status`, `POST /kyc/identity`, `POST /kyc/sandbox-approve` | identity; the last exists only in sandbox demos |
 | `POST /kyc/liveness/start`, `POST /kyc/liveness/complete`, `GET /kyc/liveness/return` | the real liveness check and BVN face match (ADR-048) |
 | `POST /salary-account`, `GET /salary-account` | the user's reserved bank account |
-| `GET /transactions`, `GET /transactions/{id}`, `GET /transactions/{id}/receipt`, `GET /statements` | flat transaction list with filters and search, receipt, CSV statement |
+| `GET /transactions`, `GET /transactions/{id}`, `GET /transactions/{id}/receipt`, `GET /statements` | flat transaction list with filters and search, receipt, CSV or PDF statement (`?format=pdf`) |
 | `GET /dashboard`, `GET`/`PUT /profile` | one-screen summary; country, phone and expected salary day |
 | `GET /run-now/preview`, `POST /run-now` | split a credit that was not split automatically (preview, then confirm with the preview's `plan_hash`) |
 | `POST /wallets/{id}/move-to-salary` | move money from a wallet back to the salary account (internal, no fee, needs an `Idempotency-Key` header) |
@@ -188,7 +188,7 @@ Honest status, so nothing surprises you:
 - **Pay-in for the demo** is sent by `make simulate-deposit`: a correctly signed webhook, through the real verification, inbox, credit, fee and split path. A real signed HePaid webhook and a real deposit have not been seen yet.
 - **Proven against HePaid's test server** (`docs/SANDBOX_PROOF.md`): name enquiry (a good account resolves, a wrong one is recognised), a salary account, and a ₦100 transfer that goes from pending to successful in seconds.
 - **Rate limits** are per process (in memory), and count real clients only when `TRUST_PROXY_HOPS` is set correctly (see `docs/DEPLOYMENT.md`). **CORS** is off until `ALLOWED_ORIGINS` is set; the session cookie is `SameSite=Lax` unless `COOKIE_SAMESITE=none`.
-- **Not built:** PDF statements, admin endpoints (PRD FR-29 to FR-33), the Bytid liveness webhook (the redirect and a status check are used), a duplicate-face check, rate limits shared across instances.
+- **Not built:** admin endpoints (PRD FR-29 to FR-33), the Bytid liveness webhook (the redirect and a status check are used), a duplicate-face check, rate limits shared across instances.
 - **Free hosting sleeps** after about 15 minutes idle; workers pause until the next request or webhook retry.
 - **Email** only reaches the Resend account owner's address until a sending domain is verified.
 - Security basics: argon2id passwords, hashed server-side sessions (every one revoked on a password reset), signature-checked webhooks, ownership answers 404 (same as missing) and is audited, AES-256-GCM field encryption bound to the row, no secrets in the repo, no personal data in logs or audit metadata. Every answer carries `nosniff`, `no-store`, a frame-deny and a `default-src 'none'` policy, and HSTS over https (without `includeSubDomains`, so no subdomain is pinned for a year). Sign-in and password-reset attempts are counted per email address **and** per client, so knowing someone's address is not enough to lock them out (this needs `TRUST_PROXY_HOPS` set behind a proxy, as the rate limits do). The database refuses to overdraw an account it holds for a person, or to add postings to a journal that was already committed. Changing a beneficiary's bank details emails the owner, queued in the same transaction as the change. A test drives the endpoints with a password, a session cookie, an account number and a BVN and asserts none of them reaches the log.

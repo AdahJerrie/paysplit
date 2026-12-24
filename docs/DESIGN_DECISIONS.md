@@ -709,3 +709,13 @@ PRD FR-06 holds back only the restricted actions until KYC is approved (drafts, 
   - An unapproved user cannot see their dashboard prompts; they get the next step from `GET /kyc/status` and from every 403.
   - A cap of 20 or 50 may be low for a few users; it is one environment variable.
   - The alarm is a log line, not a pager: it needs an alert rule on the host to reach a person.
+
+## ADR-050: PDF statement without a PDF library (PRD FR-23)
+
+The statement was CSV only. `GET /statements?format=pdf` now returns the same statement as a PDF.
+
+- **Decision:** the PDF is written by a small function in `internal/transactions` (`Statement.WritePDF`): plain text and lines in the standard Helvetica fonts, landscape A4, a repeated header row, page numbers, and the same four totals as the CSV. The same statement always gives the same bytes. The CSV is unchanged and stays the default.
+- **Why no library:** every PDF package is a new dependency that parses or builds complex files in a service that handles money, and none was needed for a table of text. The standard fonts are in every reader, so nothing is embedded.
+- **Safety:** only printable ASCII is drawn (anything else becomes `?`), and `(`, `)` and `\` are escaped, so a name chosen by the user cannot leave its string and add drawing commands. A test feeds hostile text. A long value is cut to its column with `...`. The limits are the CSV's (366 days, 5,000 rows); the largest statement is about 100 pages and a few hundred kilobytes.
+- **Checked:** a unit test reads the file back (header, trailer, every xref offset, every stream length, page count), and the output was also opened with `qpdf --check` and rendered to images.
+- **Trade-offs accepted:** the naira sign and accented letters are not drawn (`NGN` is written instead, `?` for other letters), because the standard fonts have no naira glyph; the statement carries no account-holder name or logo; it is not signed or tamper-evident, so it is a convenience copy and the ledger remains the record.
