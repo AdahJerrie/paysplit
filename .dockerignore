@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+bin
+jar
+paysplit-export-*.json
+.postman
+postman/environments
+postman/globals
+*.md
+docs

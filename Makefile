@@ -6,7 +6,7 @@ export SIMULATE_TARGET_URL
 export HEPAID_BASE_URL HEPAID_SECRET_KEY HEPAID_WEBHOOK_SECRET HEPAID_TEST_BANK_CODE HEPAID_TEST_ACCOUNT
 export LIVE_TRANSFER LIVE_ENQUIRY_ACCOUNT LIVE_ENQUIRY_BANK LIVE_BVN
 
-.PHONY: check-db migrate sqlc test live-hepaid simulate-deposit secret-scan fmt-check
+.PHONY: check-db migrate sqlc test live-hepaid simulate-deposit secret-scan fmt-check docker-up docker-down docker-test
 
 check-db:
 	@test -n "$(TEST_DATABASE_URL)" || (echo "Set TEST_DATABASE_URL in .env" && exit 1)
@@ -44,3 +44,17 @@ live-hepaid:
 simulate-deposit:
 	@test -n "$(USER_ID)" -a -n "$(AMOUNT)" || (echo "usage: make simulate-deposit USER_ID=<user id> AMOUNT=600000 [FEE=0] [KEY=demo1]" && exit 1)
 	go run ./cmd/simulate-deposit -user "$(USER_ID)" -amount "$(AMOUNT)" -fee "$(or $(FEE),0)" -key "$(KEY)"
+
+# Local run in containers (Postgres + migrations + API on http://localhost:8080).
+# Uses its own database, never DATABASE_URL from .env. See docs/DOCKER.md.
+docker-up:
+	docker compose up --build
+
+# Stops the containers. Add -v to compose by hand to also delete the local database.
+docker-down:
+	docker compose down
+
+# Runs make test in a container against an empty throwaway Postgres.
+docker-test:
+	docker compose --profile test run --rm --build test
+	docker compose --profile test down -v

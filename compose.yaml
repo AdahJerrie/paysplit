@@ -1,0 +1,89 @@
+# Local run and demo. `docker compose up --build` starts a throwaway Postgres,
+# applies every migration, then starts the API on http://localhost:8080.
+#
+# It never touches Neon: DATABASE_URL below overrides whatever .env says.
+# Everything else (HePaid, Bytid, Resend, FIELD_ENCRYPTION_KEY ...) comes from
+# your .env, so copy .env.example to .env and fill it in first.
+#
+# Tests:  docker compose --profile test run --rm test
+#         (runs `make test` against its own empty Postgres, then stops it)
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: paysplit
+      POSTGRES_PASSWORD: paysplit
+      POSTGRES_DB: paysplit
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paysplit -d paysplit"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # Not published: only the other containers reach it.
+
+  migrate:
+    build: { context: ., target: migrate }
+    depends_on:
+      db: { condition: service_healthy }
+    command: ["postgres://paysplit:paysplit@db:5432/paysplit?sslmode=disable", "up"]
+    restart: "no"
+
+  api:
+    build: { context: ., target: api }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # These win over .env, so the containers can never use Neon.
+      DATABASE_URL: postgres://paysplit:paysplit@db:5432/paysplit?sslmode=disable
+      TEST_DATABASE_URL: ""
+      PORT: "8080"
+      # The demo runs on plain http://localhost, where a Secure cookie is never sent back.
+      COOKIE_SECURE: "false"
+      # Nothing sits in front of the container, so no X-Forwarded-For is trusted.
+      TRUST_PROXY_HOPS: "0"
+    ports:
+      # Only this computer can reach it.
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  # ---- tests (profile "test": not started by `up`) ----
+  db-test:
+    profiles: ["test"]
+    image: postgres:16
+    environment:
+      POSTGRES_USER: paysplit
+      POSTGRES_PASSWORD: paysplit
+      POSTGRES_DB: paysplit_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paysplit -d paysplit_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate-test:
+    profiles: ["test"]
+    build: { context: ., target: migrate }
+    depends_on:
+      db-test: { condition: service_healthy }
+    command: ["postgres://paysplit:paysplit@db-test:5432/paysplit_test?sslmode=disable", "up"]
+    restart: "no"
+
+  test:
+    profiles: ["test"]
+    build: { context: ., target: test }
+    depends_on:
+      migrate-test: { condition: service_completed_successfully }
+    environment:
+      # Only this empty throwaway database. .env is not loaded here on purpose.
+      TEST_DATABASE_URL: postgres://paysplit:paysplit@db-test:5432/paysplit_test?sslmode=disable
+
+volumes:
+  pgdata:
