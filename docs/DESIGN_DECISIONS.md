@@ -738,3 +738,11 @@ The first version sent a salary email and the failure alerts. This adds the rest
   - The monthly summary is skipped for a month in which no salary arrived.
   - A receipt can arrive before the split-finished email, or after it, because the two are queued independently.
   - Until a domain is verified at Resend, only the owner's own address receives any email.
+
+
+## ADR-052: Docker for local runs and tests, not for production
+
+- **Decision:** a multi-stage `Dockerfile` (targets `api`, `migrate`, `test`) and a `compose.yaml` run the app with its own Postgres on a developer's computer, and run the test suite against a throwaway database. Render keeps building from source; the production deploy is unchanged.
+- **Why not deploy the image too:** Render's Go build already runs the migrations before the new version takes traffic (`render.yaml`), and switching it would change the one path that moves money without a reason. It can be done later by pointing the service at the `api` target.
+- **Safety choices:** the compose database URL overrides `.env`, so a developer who keeps the Neon string in `.env` cannot hit it from a container; the test container does not load `.env`; the API port is bound to 127.0.0.1; the image holds no secrets (`.env` is in `.dockerignore`); the API runs as a non-root user on a distroless base.
+- **Trade-offs accepted:** `COOKIE_SECURE=false` in compose (plain http locally); the compose `api` has no health check because the image has no shell or curl (use `curl localhost:8080/health` from the host); the images were written without a Docker daemon in the build environment, so the first `make docker-up` is their first real build.

@@ -107,6 +107,8 @@ curl -s localhost:8080/health     # {"status":"ok"}
 
 The API, the transfer worker, the email worker, the reconciliation sweep and the missed-run sweep run in this one process. For a plain-http local run set `COOKIE_SECURE=false`.
 
+**In containers instead** (no Go or Postgres needed on your computer): `make docker-up` starts a local Postgres, applies the migrations and runs the API on `http://localhost:8080`, using your `.env` for everything except the database. `make docker-test` runs the whole test suite against an empty throwaway database. Details and limits: [docs/DOCKER.md](docs/DOCKER.md) (ADR-052).
+
 ## 8. API Documentation
 
 - [`api/openapi.yaml`](api/openapi.yaml): OpenAPI 3.0 for all 42 endpoints.
